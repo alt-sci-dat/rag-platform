@@ -1,0 +1,32 @@
+services:
+  api:
+    build: .
+    image: docchat:latest
+    container_name: docchat-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma_data:/data
+    env_file:
+      - .env
+    environment:
+      - CHROMA_PATH=/data/chroma_db
+    restart: unless-stopped
+
+  # Sign-in-gated API client (ui/streamlit_app.py): every call goes to the API
+  # with the user's bearer token; the UI has no vector store of its own.
+  ui:
+    image: docchat:latest
+    depends_on:
+      - api
+    container_name: docchat-ui
+    ports:
+      - "127.0.0.1:8501:8501"
+    command: streamlit run app.py --server.port 8501 --server.address 0.0.0.0
+    environment:
+      - DOCCHAT_API_URL=http://api:8000
+      - HOME=/tmp
+    restart: unless-stopped
+
+volumes:
+  chroma_data:

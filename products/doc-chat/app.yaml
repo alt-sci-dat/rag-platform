@@ -1,0 +1,16 @@
+name: docchat-api
+service:
+  port: 8000
+  health:
+    path: /health
+  env:
+    - key: GROQ_API_KEY
+      secret: true
+    - key: OIDC_ISSUER
+      value: https://your-idp.example.com
+    - key: OIDC_AUDIENCE
+      value: api://docchat
+    - key: CHROMA_PATH
+      value: /data/chroma_db
+  routes:
+    - path: /

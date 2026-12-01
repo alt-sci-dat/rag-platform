@@ -1,0 +1,17 @@
+.env
+.venv
+__pycache__/
+*.pyc
+chroma_db/
+.tmp/
+*.log
+eval/results.csv
+.git/
+.coverage
+coverage.xml
+.mypy_cache/
+
+# Production deployment
+deploy/k8s/base/secrets.env
+backups/
+results/

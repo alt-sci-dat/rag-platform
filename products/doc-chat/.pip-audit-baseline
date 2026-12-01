@@ -1,0 +1,22 @@
+# Known vulnerabilities accepted as of 2026-12-01 (pip-audit baseline).
+# CI fails on any vulnerability NOT listed here. Remove lines as upgrades land;
+# never add a line without a note in the PR saying why the risk is accepted.
+# Format: <vuln id>  # <package> <resolved version> -> fixed in <versions>
+# chromadb: no fixed release exists. The advisories are about the Chroma server API
+# (remote code via a collection's embedding-function config, and missing tenant checks
+# in Chroma's built-in auth). The production deployment (docker-compose.prod.yml,
+# deploy/k8s) DOES run a Chroma 1.5.9 server, so these are accepted only because of
+# these controls, which must stay in place:
+#   - Chroma is never exposed: no published port in compose (backend network only; the
+#     Streamlit UI is on a separate network); in Kubernetes a NetworkPolicy admits only
+#     pods labelled chroma-client. The CNI must enforce NetworkPolicy (docs/DEPLOYMENT.md
+#     "Security").
+#   - The app sends precomputed vectors and never configures a server-side or
+#     remote-code embedding function; nothing else writes collection configs.
+#   - Chroma's built-in multi-tenant auth is not relied on: users are separated by the
+#     API (owner id from the bearer token), and there is one Chroma tenant.
+# Re-check when chromadb ships a fix, and before exposing Chroma to anything else.
+PYSEC-2026-311  # chromadb 1.5.9 -> none
+PYSEC-2026-3813  # chromadb 1.5.9 -> none
+PYSEC-2026-3814  # chromadb 1.5.9 -> none
+PYSEC-2026-3815  # chromadb 1.5.9 -> none

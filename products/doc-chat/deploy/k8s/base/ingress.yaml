@@ -1,0 +1,51 @@
+# Public entry point. Assumes ingress-nginx (k3s ships Traefik: set
+# ingressClassName: traefik and drop the nginx annotations). Replace the host,
+# and add a tls: block (cert-manager + Let's Encrypt is free) for HTTPS.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 101m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "320"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: docchat.example.com
+      http:
+        # Only the API's routes are public. /metrics (unauthenticated) and /ready
+        # stay inside the cluster for Prometheus and the kubelet.
+        paths:
+          - path: /health
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /me
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /documents
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /upload
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /chat
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /clear
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /reset
+            pathType: Exact
+            backend:
+              service: {name: api, port: {name: http}}
+          - path: /admin
+            pathType: Prefix
+            backend:
+              service: {name: api, port: {name: http}}

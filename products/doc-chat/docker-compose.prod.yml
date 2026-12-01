@@ -1,0 +1,140 @@
+# Production stack on one host: N API replicas (and the Streamlit UI) behind nginx,
+# sharing one Chroma server (documents) and one Valkey (rate limits, conversation
+# history, answer cache). All free and open source. See docs/DEPLOYMENT.md.
+#
+#   cp .env.example .env            # set OIDC_ISSUER, OIDC_AUDIENCE and GROQ_API_KEY
+#   docker compose -f docker-compose.prod.yml up -d --build --wait
+#   curl -fsS localhost:8080/ready
+#
+# Scale: API_REPLICAS=4 docker compose -f docker-compose.prod.yml up -d --wait
+# UI:    docker compose -f docker-compose.prod.yml --profile ui up -d   (port 8501)
+# Backup: deploy/backup.sh      Restore: deploy/restore.sh <file>
+name: docchat
+
+x-app: &app
+  image: ${IMAGE:-docchat:latest}
+  env_file: .env
+  environment: &app-env
+    CHROMA_HOST: chroma
+    CHROMA_PORT: "8000"
+    REDIS_URL: redis://valkey:6379/0
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [backend]
+
+services:
+  chroma:
+    image: chromadb/chroma:1.5.9  # keep in step with chromadb in requirements.txt
+    user: "1000:1000"
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - chroma-data:/data
+    depends_on:
+      chroma-init: {condition: service_completed_successfully}
+    healthcheck:
+      # The image has no curl or python; bash's /dev/tcp is enough.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q heartbeat <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks: [backend]
+
+  chroma-init:
+    # Named volumes start root-owned; hand the data dir to Chroma's non-root user once.
+    image: busybox:1.37
+    command: ["chown", "-R", "1000:1000", "/data"]
+    volumes:
+      - chroma-data:/data
+    restart: "no"
+    networks: [backend]
+
+  valkey:
+    # Sessions and cached answers survive restarts (append-only file). Every key has
+    # a TTL, so under memory pressure the least recently used ones are evicted.
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    networks: [backend]
+
+  api:
+    <<: *app
+    build: .
+    environment:
+      <<: *app-env
+      # Only nginx can reach the API, so trust its X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      chroma: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    deploy:
+      replicas: ${API_REPLICAS:-2}
+      resources:
+        limits: {cpus: "1.5", memory: 2g}
+    stop_grace_period: 40s
+    restart: unless-stopped
+
+  ui:
+    # Sign-in-gated API client (ui/streamlit_app.py): it reaches the API only
+    # through nginx with the user's token, and has no route to Chroma or Valkey.
+    image: ${IMAGE:-docchat:latest}
+    profiles: [ui]
+    command: ["streamlit", "run", "app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+    environment:
+      DOCCHAT_API_URL: http://proxy:8080
+      HOME: /tmp
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      # Loopback only: put TLS in front before exposing it.
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
+    depends_on:
+      proxy: {condition: service_started}
+    restart: unless-stopped
+    networks: [frontend]
+
+  proxy:
+    image: nginxinc/nginx-unprivileged:1.28-alpine
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    networks: [backend, frontend]
+
+  backup:
+    # One-shot: deploy/backup.sh and deploy/restore.sh run it with a folder mounted.
+    <<: *app
+    profiles: [ops]
+    entrypoint: ["python", "scripts/chroma_backup.py"]
+    command: ["--help"]
+    restart: "no"
+
+volumes:
+  chroma-data:
+  valkey-data:
+
+networks:
+  backend:
+  # The UI's network: it reaches nginx and nothing else.
+  frontend:

@@ -1,0 +1,13 @@
+[run]
+source = app
+branch = True
+
+[report]
+show_missing = True
+skip_covered = True
+# Raise this as coverage grows; never lower it to make a PR pass.
+fail_under = 80
+exclude_also =
+    if TYPE_CHECKING:
+    raise NotImplementedError
+    if __name__ == .__main__.:

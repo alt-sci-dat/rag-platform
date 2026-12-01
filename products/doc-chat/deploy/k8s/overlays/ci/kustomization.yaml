@@ -1,0 +1,36 @@
+# Small-cluster overlay used by CI (kind): local image, fake LLM, low requests.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: ghcr.io/alt-sci-dat/docchat
+    newName: docchat
+    newTag: ci
+configMapGenerator:
+  - name: api-config
+    behavior: merge
+    literals:
+      - AUTH_MODE=dev
+      - LLM_PROVIDER=fake
+      - FAKE_LLM_LATENCY_S=0.2
+      - LLM_MIN_INTERVAL_S=0
+patches:
+  - target: {kind: Deployment, name: api}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests
+        value: {cpu: 100m, memory: 512Mi}
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target: {kind: CronJob, name: chroma-backup}
+    patch: |-
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target: {kind: HorizontalPodAutoscaler, name: api}
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
