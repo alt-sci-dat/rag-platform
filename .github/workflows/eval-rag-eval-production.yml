@@ -1,4 +1,4 @@
-name: Production model eval
+name: "Eval RAG: Production model eval"
 
 # Evaluates the model that is actually deployed (Gemini) on the free AI Studio
 # tier, with no billing. The free tier allows only a few requests a day, so each
@@ -26,8 +26,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: eval-production
+  group: eval-rag-eval-production
   cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: products/eval-rag
 
 jobs:
   eval:
@@ -92,7 +96,7 @@ jobs:
         if: env.HAS_GEMINI_KEY == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: eval/history
+          path: products/eval-rag/eval/history
           key: prod-eval-history-${{ github.run_id }}
           restore-keys: prod-eval-history-
 
@@ -104,7 +108,7 @@ jobs:
           path: |
             ~/.ollama/models
             ~/.cache/huggingface
-          key: prod-models-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+          key: prod-models-${{ env.JUDGE_MODEL }}-${{ hashFiles('products/eval-rag/src/rag/config.py') }}
           restore-keys: prod-models-${{ env.JUDGE_MODEL }}-
 
       - name: Install and start Ollama (local judge)
@@ -137,10 +141,10 @@ jobs:
 
       - name: Save rolling history
         # Saved even when the gate fails, so the answers already paid for count.
-        if: always() && env.HAS_GEMINI_KEY == 'true' && hashFiles('eval/history/production.json') != ''
+        if: always() && env.HAS_GEMINI_KEY == 'true' && hashFiles('products/eval-rag/eval/history/production.json') != ''
         uses: actions/cache/save@v6
         with:
-          path: eval/history
+          path: products/eval-rag/eval/history
           key: prod-eval-history-${{ github.run_id }}
 
       - name: Save model cache
@@ -150,7 +154,7 @@ jobs:
           path: |
             ~/.ollama/models
             ~/.cache/huggingface
-          key: prod-models-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+          key: prod-models-${{ env.JUDGE_MODEL }}-${{ hashFiles('products/eval-rag/src/rag/config.py') }}
 
       - name: Upload eval report
         if: always() && env.HAS_GEMINI_KEY == 'true'
@@ -158,6 +162,6 @@ jobs:
         with:
           name: production-eval-${{ github.run_id }}
           path: |
-            eval/results/
-            eval/history/
+            products/eval-rag/eval/results/
+            products/eval-rag/eval/history/
           retention-days: 90

@@ -182,7 +182,7 @@ pytest --cov            # also loads the real all-MiniLM-L6-v2 model; coverage g
 ./scripts/audit_deps.sh # pip-audit against .pip-audit-baseline
 ```
 
-CI (`.github/workflows/ci.yml`) runs lint, mypy and the full test suite with a coverage gate, then builds the Docker image and smoke-tests upload, health and reset against the running container. `.github/workflows/security.yml` runs pip-audit on PRs, on `main` and weekly; it fails on any vulnerability not listed in `.pip-audit-baseline`, which records the known, accepted findings to burn down. Dependabot (`.github/dependabot.yml`) opens weekly grouped upgrade PRs for pip packages, GitHub Actions and the Docker base image.
+CI (`.github/workflows/doc-chat-ci.yml` at the repository root) runs lint, mypy and the full test suite with a coverage gate, then builds the Docker image and smoke-tests upload, health and reset against the running container. `.github/workflows/doc-chat-security.yml` runs pip-audit on PRs, on `main` and weekly; it fails on any vulnerability not listed in `.pip-audit-baseline`, which records the known, accepted findings to burn down. Dependabot (the root `.github/dependabot.yml`) opens weekly grouped upgrade PRs for pip packages, GitHub Actions and the Docker base image.
 
 ## Observability
 

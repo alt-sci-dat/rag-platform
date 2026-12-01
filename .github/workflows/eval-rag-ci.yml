@@ -1,8 +1,16 @@
-name: CI
+name: "Eval RAG: CI"
 
 on:
   push:
+    paths:
+      - "products/eval-rag/**"
+      - "packages/**"
+      - ".github/workflows/eval-rag-ci.yml"
   pull_request:
+    paths:
+      - "products/eval-rag/**"
+      - "packages/**"
+      - ".github/workflows/eval-rag-ci.yml"
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "17 3 * * *"   # nightly full-set eval
@@ -14,6 +22,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: products/eval-rag
 
 jobs:
   tests:
@@ -47,7 +59,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: coverage-xml
-          path: coverage.xml
+          path: products/eval-rag/coverage.xml
           if-no-files-found: ignore
 
   eval:
@@ -63,7 +75,7 @@ jobs:
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch'
     concurrency:
-      group: eval-${{ github.event.pull_request.number || github.ref }}
+      group: eval-rag-eval-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     timeout-minutes: 340
     env:
@@ -93,7 +105,7 @@ jobs:
           path: |
             ~/.ollama/models
             ~/.cache/huggingface
-          key: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+          key: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-${{ hashFiles('products/eval-rag/src/rag/config.py') }}
           restore-keys: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-
       - name: Install and start Ollama
         env:
@@ -130,13 +142,13 @@ jobs:
           path: |
             ~/.ollama/models
             ~/.cache/huggingface
-          key: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+          key: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-${{ hashFiles('products/eval-rag/src/rag/config.py') }}
       - name: Upload eval report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: eval-report-${{ github.run_id }}
           path: |
-            eval/results/
+            products/eval-rag/eval/results/
             /tmp/ollama.log
           retention-days: 90
