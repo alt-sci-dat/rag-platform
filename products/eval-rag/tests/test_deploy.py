@@ -15,10 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag.api import create_app
-from rag.auth import AuthConfig, mint_dev_token
+from ragplatform.identity import AuthConfig, mint_dev_token
 from rag.config import get_settings
 from rag.llm import FakeLLM, get_llm
-from rag.security import RateLimiter, RedisRateLimiter, build_rate_limiter
+from ragplatform.http import RateLimiter, RedisRateLimiter, build_rate_limiter
 from rag.vectorstore import make_chroma_client
 
 ROOT = Path(__file__).resolve().parent.parent

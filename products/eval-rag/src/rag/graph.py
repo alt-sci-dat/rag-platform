@@ -9,7 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from opentelemetry import trace
 
 from rag.guardrail import apply, grade_with_raw
-from rag.observability import METRICS
+from ragplatform.observability import METRICS
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)

@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Production image for the FastAPI service (rag.api:app).
+# Build from the repository root: docker build -f products/eval-rag/Dockerfile .
 # Dependencies come from uv.lock (--frozen), so the image matches CI exactly.
 # The embedding model and the Chroma index are baked in at build time, so the
 # container starts without network access to Hugging Face.
@@ -17,19 +18,21 @@ ENV UV_COMPILE_BYTECODE=1 \
     ANONYMIZED_TELEMETRY=False
 WORKDIR /app
 
-# 1) Third-party dependencies only (cached until pyproject/uv.lock change).
-COPY pyproject.toml uv.lock ./
+# 1) Shared platform package (installed editable from /packages/platform, the
+#    path uv.lock records relative to /app) and third-party dependencies.
+COPY packages/platform /packages/platform
+COPY products/eval-rag/pyproject.toml products/eval-rag/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project
 
 # 2) The project itself.
-COPY src ./src
+COPY products/eval-rag/src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen
 
 # 3) Download the embedding model and build the index into the image.
-COPY scripts ./scripts
-COPY docs/corpus ./docs/corpus
+COPY products/eval-rag/scripts ./scripts
+COPY products/eval-rag/docs/corpus ./docs/corpus
 RUN CHROMA_DIR=/app/chroma_db .venv/bin/python scripts/build_index.py
 
 
@@ -38,6 +41,7 @@ RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
 WORKDIR /app
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
+COPY --from=builder --chown=app:app /packages/platform /packages/platform
 COPY --from=builder --chown=app:app /app/src /app/src
 COPY --from=builder --chown=app:app /app/.cache /app/.cache
 COPY --from=builder --chown=app:app /app/chroma_db /app/chroma_db

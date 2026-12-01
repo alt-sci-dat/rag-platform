@@ -6,10 +6,10 @@ from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
 from rag.api import create_app as _create_app
-from rag.auth import AuthConfig, mint_dev_token
+from ragplatform.identity import AuthConfig, mint_dev_token
 from rag.config import get_settings
 from rag.llm import ResilientLLM
-from rag.observability import (
+from ragplatform.observability import (
     JsonFormatter,
     RequestUsage,
     estimate_cost,
@@ -163,9 +163,9 @@ def test_access_log_reports_llm_usage(caplog):
             return {"answer": "ok", "confident": True, "groundedness": 1.0, "documents": []}
 
     client = TestClient(create_app(graph=_SpendingGraph()))
-    with caplog.at_level(logging.INFO, logger="rag.access"):
+    with caplog.at_level(logging.INFO, logger="ragplatform.access"):
         client.post("/query", json={"question": "q"}, headers=AUTH)
-    record = next(r for r in caplog.records if r.name == "rag.access")
+    record = next(r for r in caplog.records if r.name == "ragplatform.access")
     assert record.llm_input_tokens == 10
     assert record.llm_output_tokens == 5
     assert record.http_route == "/query"

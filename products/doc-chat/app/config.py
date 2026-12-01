@@ -2,8 +2,7 @@ from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
-
-from app.auth import AuthConfig
+from ragplatform.identity import AuthConfig
 
 
 class Settings(BaseSettings):

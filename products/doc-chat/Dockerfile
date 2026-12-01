@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+# Build from the repository root: docker build -f products/doc-chat/Dockerfile .
 FROM python:3.11-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -15,8 +16,12 @@ WORKDIR /app
 # CPU-only torch keeps the image ~1.5 GB smaller than the default CUDA build.
 RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
 
-COPY requirements.txt .
+COPY products/doc-chat/requirements.txt .
 RUN pip install -r requirements.txt
+
+# Shared platform package; its dependencies are pinned in requirements.txt.
+COPY packages/platform /tmp/platform
+RUN pip install --no-deps /tmp/platform && rm -rf /tmp/platform
 
 # Bake the embedding model and tokenizer into the image so containers start
 # offline and never download at request time.
@@ -26,11 +31,11 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 
-COPY app ./app
-COPY ui ./ui
-COPY app.py ./
+COPY products/doc-chat/app ./app
+COPY products/doc-chat/ui ./ui
+COPY products/doc-chat/app.py ./
 # Backups (chroma_backup.py) run from this image as one-shot jobs.
-COPY scripts ./scripts
+COPY products/doc-chat/scripts ./scripts
 
 RUN useradd --create-home --uid 10001 docchat \
  && mkdir -p /data \

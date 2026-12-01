@@ -1,5 +1,7 @@
 [run]
-source = app
+source =
+    app
+    ../../packages/platform/src/ragplatform
 branch = True
 
 [report]

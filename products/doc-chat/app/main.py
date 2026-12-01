@@ -22,9 +22,16 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from ragplatform.http import (
+    BodySizeLimitMiddleware,
+    EarlyAuthMiddleware,
+    build_rate_limiter,
+    retry_after_header,
+)
+from ragplatform.identity import ROLE_ADMIN, ROLE_USER, AuthConfigError, Authenticator, AuthError, Principal
+from ragplatform.observability import METRICS, install_observability
 
 import app.engine as engine
-from app.auth import ROLE_ADMIN, ROLE_USER, AuthConfigError, Authenticator, AuthError, Principal
 from app.config import settings
 from app.ingest import ingest_pdf
 from app.models import (
@@ -39,14 +46,8 @@ from app.models import (
     StatusResponse,
     UploadResponse,
 )
-from app.observability import METRICS, install_observability
 from app.rag import RAGEngine
-from app.security import (
-    BodySizeLimitMiddleware,
-    EarlyAuthMiddleware,
-    build_rate_limiter,
-    retry_after_header,
-)
+from app.state import redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,12 @@ def _build_authenticator() -> tuple[Authenticator | None, str]:
 
 
 authenticator, auth_config_error = _build_authenticator()
-limiter = build_rate_limiter(settings.rate_limit_per_minute, settings.redis_url)
+limiter = build_rate_limiter(
+    settings.rate_limit_per_minute,
+    settings.redis_url,
+    prefix="docchat:ratelimit:",
+    client=redis_client(settings.redis_url) if settings.redis_url else None,
+)
 # How long one readiness check may take before the replica is reported not ready.
 READY_CHECK_TIMEOUT_S = 3.0
 # Readiness checks get their own threads. On the shared threadpool, a burst of

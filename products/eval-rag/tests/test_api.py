@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag.api import ConfigError, create_app
-from rag.auth import AuthConfig, mint_dev_token
+from ragplatform.identity import AuthConfig, mint_dev_token
 from rag.config import get_settings
 
 AUTH_CFG = AuthConfig(mode="dev", dev_secret="test-secret-" + "x" * 32)

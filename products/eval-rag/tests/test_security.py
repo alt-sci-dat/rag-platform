@@ -1,7 +1,7 @@
 import pytest
 
 from rag.config import get_settings
-from rag.security import RateLimiter, retry_after_header
+from ragplatform.http import RateLimiter, retry_after_header
 
 
 class _Clock:

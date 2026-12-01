@@ -61,7 +61,9 @@ services:
 
   seed-index:
     <<: *app
-    build: .
+    build:
+      context: ../..
+      dockerfile: products/eval-rag/Dockerfile
     # Idempotent: content-derived ids, upsert, then remove stale chunks.
     command: ["python", "scripts/build_index.py"]
     environment:

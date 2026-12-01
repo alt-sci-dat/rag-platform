@@ -1,0 +1,20 @@
+# Build context is the repository root; only the platform package and this product are sent.
+*
+!packages/platform
+!products/doc-chat
+**/__pycache__
+**/*.pyc
+**/.venv
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+products/doc-chat/.env
+products/doc-chat/chroma_db/
+products/doc-chat/tests/
+products/doc-chat/eval/results.csv
+products/doc-chat/*.log
+products/doc-chat/deploy
+products/doc-chat/loadtest
+products/doc-chat/backups
+products/doc-chat/results
+products/doc-chat/docker-compose*.yml

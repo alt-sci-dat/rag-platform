@@ -69,7 +69,9 @@ services:
 
   api:
     <<: *app
-    build: .
+    build:
+      context: ../..
+      dockerfile: products/doc-chat/Dockerfile
     environment:
       <<: *app-env
       # Only nginx can reach the API, so trust its X-Forwarded-For.

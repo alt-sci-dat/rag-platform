@@ -186,7 +186,7 @@ CI (`.github/workflows/doc-chat-ci.yml` at the repository root) runs lint, mypy 
 
 ## Observability
 
-`app/observability.py` instruments the API:
+The shared `ragplatform.observability` module (`packages/platform`) instruments the API:
 
 - **Structured logs.** One JSON object per line on stdout with `request_id`, and `trace_id`/`span_id` when a span is active. Each request ends with a `request completed` line carrying route, status, `duration_ms`, LLM call count, input/output tokens and estimated cost in USD. `LOG_FORMAT=text` gives human-readable local logs; `LOG_LEVEL` sets the level.
 - **Request IDs.** An incoming `X-Request-ID` is kept (if it is a safe token) or a new one is generated; it is returned on the response and attached to every log line.

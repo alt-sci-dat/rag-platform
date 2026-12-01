@@ -84,7 +84,7 @@ one or more VMs, kind or minikube for testing.
 ```bash
 # 1. Build and push the image somewhere your cluster can pull from (GHCR is free
 #    for public images), then point kustomization.yaml `images:` at it.
-docker build -t ghcr.io/<you>/docchat:<tag> . && docker push ghcr.io/<you>/docchat:<tag>
+docker build -t ghcr.io/<you>/docchat:<tag> -f products/doc-chat/Dockerfile ../.. && docker push ghcr.io/<you>/docchat:<tag>
 
 # 2. Secrets (gitignored file):
 cp deploy/k8s/base/secrets.env.example deploy/k8s/base/secrets.env && $EDITOR deploy/k8s/base/secrets.env

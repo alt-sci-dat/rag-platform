@@ -13,8 +13,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
-
-from app.auth import (
+from ragplatform.identity import (
     ANONYMOUS,
     ROLE_ADMIN,
     ROLE_USER,
@@ -295,7 +294,7 @@ def _load_locustfile():
 
 def test_loadtest_dev_tokens_are_accepted_by_the_api():
     """The load test signs its own dev tokens with the stdlib; they must verify here."""
-    from app.auth import AuthConfig, Authenticator
+    from ragplatform.identity import AuthConfig, Authenticator
 
     secret = "s" * 40
     lf = _load_locustfile()

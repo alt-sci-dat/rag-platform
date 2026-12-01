@@ -4,13 +4,13 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from ragplatform.http import RateLimiter, retry_after_header
+from ragplatform.identity import AuthConfig, Authenticator
 
 import app.main as main
-from app.auth import AuthConfig, Authenticator
 from app.config import settings
 from app.main import ConfigError, app
 from app.rag import RAGEngine
-from app.security import RateLimiter, retry_after_header
 from tests.auth_helpers import token_headers
 
 OTHER_SECRET = AuthConfig(mode="dev", dev_secret="a-different-secret-0123456789abcdef")
@@ -52,7 +52,7 @@ def test_endpoints_require_bearer_token(anon, method, path, kwargs, headers):
 
 
 def test_token_signed_with_another_secret_rejected(anon):
-    from app.auth import mint_dev_token
+    from ragplatform.identity import mint_dev_token
 
     forged = {"Authorization": f"Bearer {mint_dev_token(OTHER_SECRET, 'alice', ['admin'])}"}
     assert anon.get("/me", headers=forged).status_code == 401

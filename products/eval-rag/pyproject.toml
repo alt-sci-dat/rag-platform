@@ -8,6 +8,9 @@ requires-python = ">=3.11,<3.13"
 # still imports ChatVertexAI from it; ragas >=0.4.4 is the first release that
 # imports cleanly against langchain v1.
 dependencies = [
+    # Shared platform modules (identity, HTTP security, observability); see
+    # packages/platform and [tool.uv.sources] below.
+    "ragplatform",
     "langgraph>=1.0.10,<2.0",
     "langchain-core>=1.2.22,<2.0",
     "langchain-community>=0.4.0,<0.5",
@@ -49,6 +52,9 @@ otlp = [
 # from uv.lock with this extra; see the README.
 ui = ["gradio>=4.0.0"]
 
+[tool.uv.sources]
+ragplatform = { path = "../../packages/platform", editable = true }
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -81,7 +87,7 @@ module = ["opentelemetry.exporter.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]
-source = ["src/rag"]
+source = ["src/rag", "../../packages/platform/src/ragplatform"]
 branch = true
 
 [tool.coverage.report]

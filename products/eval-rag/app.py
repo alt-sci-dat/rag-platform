@@ -6,7 +6,7 @@ from rag.graph import build_graph
 from rag.llm import get_grader_llm, get_llm
 from rag.vectorstore import get_embeddings, load_vectorstore, build_vectorstore
 from rag.ingest import load_documents, chunk_documents
-from rag.observability import configure_logging, configure_tracing
+from ragplatform.observability import configure_logging, configure_tracing
 
 configure_logging()
 configure_tracing()

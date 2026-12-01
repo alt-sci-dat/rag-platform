@@ -5,8 +5,7 @@ import logging
 from types import SimpleNamespace
 
 from prometheus_client import REGISTRY
-
-from app.observability import (
+from ragplatform.observability import (
     JsonFormatter,
     RequestUsage,
     estimate_cost,
@@ -14,6 +13,7 @@ from app.observability import (
     request_id_var,
     request_usage_var,
 )
+
 from app.rag import RAGEngine
 
 RBI = "The Reserve Bank of India kept the repo rate unchanged at 6.50 percent in its policy review."
@@ -132,9 +132,9 @@ def test_json_formatter_includes_request_id_and_extras():
 
 
 def test_access_log_reports_route_and_status(client, caplog):
-    with caplog.at_level(logging.INFO, logger="app.access"):
+    with caplog.at_level(logging.INFO, logger="ragplatform.access"):
         client.get("/health", headers={"X-Request-ID": "log-check"})
-    record = next(r for r in caplog.records if r.name == "app.access")
+    record = next(r for r in caplog.records if r.name == "ragplatform.access")
     assert record.http_route == "/health"
     assert record.http_status == 200
 
