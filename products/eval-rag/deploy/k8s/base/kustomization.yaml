@@ -1,0 +1,39 @@
+# Production base: kubectl apply -k deploy/k8s/base  (after creating secrets.env)
+# See docs/DEPLOYMENT.md for the walkthrough and overlays/ci for a small-cluster example.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: eval-rag-agent
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: eval-rag-agent
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - chroma.yaml
+  - valkey.yaml
+  - seed-index-job.yaml
+  - api.yaml
+  - backup-cronjob.yaml
+  - networkpolicy.yaml
+  - ingress.yaml
+configMapGenerator:
+  - name: api-config
+    literals:
+      - CHROMA_HOST=chroma
+      - CHROMA_PORT=8000
+      - REDIS_URL=redis://valkey:6379/0
+      - RATE_LIMIT_PER_MINUTE=30
+      - REQUEST_TIMEOUT_S=60
+      - LLM_TIMEOUT_S=30
+      - GROUNDEDNESS_THRESHOLD=0.7
+      # The ingress controller is the only client; trust its X-Forwarded-For.
+      - FORWARDED_ALLOW_IPS=*
+secretGenerator:
+  # secrets.env is gitignored: copy secrets.env.example and fill it in.
+  - name: api-secrets
+    envs:
+      - secrets.env
+images:
+  - name: eval-rag-agent
+    newName: ghcr.io/alt-sci-dat/eval-rag-agent
+    newTag: latest

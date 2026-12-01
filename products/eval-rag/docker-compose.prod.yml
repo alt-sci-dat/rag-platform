@@ -1,0 +1,121 @@
+# Production stack on one host: N API replicas behind nginx, sharing one Chroma
+# server (the vector index) and one Valkey (rate limits). Everything here is free
+# and open source. See docs/DEPLOYMENT.md.
+#
+#   cp .env.example .env            # set OIDC_ISSUER, OIDC_AUDIENCE, GEMINI_API_KEY (+ GROQ_API_KEY)
+#   docker compose -f docker-compose.prod.yml up -d --build --wait
+#   curl -fsS localhost:8080/ready
+#
+# Scale: API_REPLICAS=4 docker compose -f docker-compose.prod.yml up -d --wait
+# Backup: deploy/backup.sh      Restore: deploy/restore.sh <file>
+name: eval-rag-agent
+
+x-app: &app
+  image: ${IMAGE:-eval-rag-agent:latest}
+  env_file: .env
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [backend]
+
+services:
+  chroma:
+    image: chromadb/chroma:1.5.9  # keep in step with chromadb in uv.lock
+    user: "1000:1000"
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - chroma-data:/data
+    depends_on:
+      chroma-init: {condition: service_completed_successfully}
+    healthcheck:
+      # The image has no curl or python; bash's /dev/tcp is enough.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q heartbeat <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks: [backend]
+
+  chroma-init:
+    # Named volumes start root-owned; hand the data dir to Chroma's non-root user once.
+    image: busybox:1.37
+    command: ["chown", "-R", "1000:1000", "/data"]
+    volumes:
+      - chroma-data:/data
+    restart: "no"
+    networks: [backend]
+
+  valkey:
+    # Rate-limit buckets only: losing them on restart is harmless, so no persistence.
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    networks: [backend]
+
+  seed-index:
+    <<: *app
+    build: .
+    # Idempotent: content-derived ids, upsert, then remove stale chunks.
+    command: ["python", "scripts/build_index.py"]
+    environment:
+      CHROMA_HOST: chroma
+    depends_on:
+      chroma: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      CHROMA_HOST: chroma
+      REDIS_URL: redis://valkey:6379/0
+      # Only nginx can reach the API, so trust its X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      seed-index: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    deploy:
+      replicas: ${API_REPLICAS:-2}
+      resources:
+        limits: {cpus: "1.5", memory: 2g}
+    stop_grace_period: 40s
+    restart: unless-stopped
+
+  proxy:
+    image: nginxinc/nginx-unprivileged:1.28-alpine
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    networks: [backend]
+
+  backup:
+    # One-shot: deploy/backup.sh runs it with ./backups mounted.
+    <<: *app
+    profiles: [ops]
+    environment:
+      CHROMA_HOST: chroma
+    entrypoint: ["python", "scripts/chroma_backup.py"]
+    command: ["--help"]
+    restart: "no"
+
+volumes:
+  chroma-data:
+
+networks:
+  backend:

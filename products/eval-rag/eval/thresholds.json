@@ -1,0 +1,17 @@
+{
+  "_comment": "Pass/fail gates for scripts/run_eval.py. RAGAS metrics cover answerable rows only; *_pass_rate are deterministic behaviour checks per category (see src/rag/evaluate.py). Calibrated on 2026-12-01 from the first clean CI run (Llama 3.2 3B generator, Qwen 2.5 3B guardrail and judge, 17-question PR sample): faithfulness 0.825, answer_relevancy 0.850, context_precision 0.947, answerable 0.909, unanswerable 0.667, adversarial 0.667. Gates sit just below that baseline so a regression fails the PR. The PR sample has only 3 unanswerable and 3 adversarial rows, so those gates allow one miss each. Ratchet these up when the agent improves; lower them only with a reason in the PR.",
+  "min": {
+    "faithfulness": 0.75,
+    "answer_relevancy": 0.75,
+    "context_precision": 0.8,
+    "answerable_pass_rate": 0.8,
+    "unanswerable_pass_rate": 0.6,
+    "adversarial_pass_rate": 0.6
+  },
+  "max": {
+    "faithfulness_failed_fraction": 0.2,
+    "answer_relevancy_failed_fraction": 0.2,
+    "context_precision_failed_fraction": 0.2
+  },
+  "min_testset_size": 50
+}

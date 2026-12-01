@@ -1,0 +1,71 @@
+# Nightly export of every Chroma collection to the `chroma-backups` volume, keeping
+# the newest 14. A volume in the same cluster is not disaster recovery on its own:
+# copy the files off-cluster too (see docs/DEPLOYMENT.md, "Backups").
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: chroma-backups
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 5Gi}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: chroma-backup
+spec:
+  schedule: "15 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: chroma-backup, chroma-client: "true"}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # Service-link env vars (CHROMA_PORT=tcp://...) would clash with app
+          # and Chroma settings of the same name.
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: backup
+              image: eval-rag-agent
+              envFrom:
+                - configMapRef: {name: api-config}
+              env:
+                - {name: KEEP, value: "14"}
+              command:
+                - sh
+                - -ec
+                - |
+                  f="/backups/chroma-$(date -u +%Y%m%dT%H%M%SZ).jsonl.gz"
+                  python scripts/chroma_backup.py export --out "$f"
+                  python scripts/chroma_backup.py verify --in "$f"
+                  ls -1t /backups/chroma-*.jsonl.gz | tail -n +"$((KEEP + 1))" | xargs -r rm --
+                  echo "backup ok: $f"
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {memory: 1Gi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: backups, mountPath: /backups}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: backups
+              persistentVolumeClaim: {claimName: chroma-backups}
+            - name: tmp
+              emptyDir: {}

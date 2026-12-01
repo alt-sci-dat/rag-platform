@@ -1,0 +1,32 @@
+# Chroma and Valkey have no authentication of their own, so only pods labelled as
+# their clients may reach them. (Enforced when the cluster's CNI supports
+# NetworkPolicy, e.g. Calico or Cilium; k3s enforces it out of the box.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: chroma-clients-only
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: chroma}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {chroma-client: "true"}
+      ports:
+        - {port: 8000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: valkey-clients-only
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: valkey}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {valkey-client: "true"}
+      ports:
+        - {port: 6379}

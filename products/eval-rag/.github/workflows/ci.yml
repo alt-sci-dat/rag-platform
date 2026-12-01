@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "17 3 * * *"   # nightly full-set eval
+  workflow_dispatch:
+    inputs:
+      fraction:
+        description: "Share of the test set to run (1 = all 66 questions)"
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tier 1 - deterministic tests
+    runs-on: ubuntu-latest
+    # Real Valkey and Chroma for the shared rate limiter and backup/restore tests.
+    services:
+      valkey:
+        image: valkey/valkey:8.1-alpine
+        ports: ["6379:6379"]
+      chroma:
+        image: chromadb/chroma:1.5.9
+        ports: ["8001:8000"]
+    env:
+      TEST_REDIS_URL: redis://localhost:6379/0
+      CHROMA_TEST_HOST: localhost
+      CHROMA_TEST_PORT: "8001"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv python install 3.11
+      - run: uv sync --extra dev --extra eval
+      - name: Lint
+        run: uv run ruff check .
+      - name: Type-check
+        run: uv run mypy
+      - name: Run Tier 1 tests (no LLM) with coverage gate
+        run: uv run python -m pytest -v -m "not llm" --cov --cov-report=term --cov-report=xml
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
+
+  eval:
+    name: Tier 2 - RAGAS eval (gated)
+    needs: tests
+    runs-on: ubuntu-latest
+    # Runs on every non-draft PR and push to the default branch, nightly, and on
+    # demand. Branch pushes that also have
+    # a PR are covered by the pull_request event.
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: eval-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 340
+    env:
+      # Everything runs on local open models via Ollama: no API keys, no quotas.
+      # Generator and judge are different model families (Meta vs Alibaba).
+      LLM_PROVIDER: ollama
+      OLLAMA_MODEL: ${{ vars.EVAL_GENERATOR_MODEL || 'llama3.2:3b' }}
+      # Llama 3.2 3B grades its own correct answers 0, so the guardrail uses a
+      # separate grader in CI (production keeps Gemini self-grading).
+      GUARDRAIL_MODEL: ${{ vars.EVAL_GUARDRAIL_MODEL || 'qwen2.5:3b' }}
+      JUDGE_PROVIDER: ollama
+      JUDGE_MODEL: ${{ vars.EVAL_JUDGE_MODEL || 'qwen2.5:3b' }}
+      # PRs and merges run a fixed stratified quarter (~17 questions); nightly
+      # and manual runs cover all 66.
+      EVAL_FRACTION: ${{ github.event_name == 'schedule' && '1' || inputs.fraction || '0.25' }}
+      EVAL_MAX_WORKERS: "1"   # a CPU runner gains nothing from parallel calls
+      EVAL_TIMEOUT: "900"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv python install 3.11
+      - run: uv sync --extra dev --extra eval
+      - name: Restore model cache
+        id: models
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.ollama/models
+            ~/.cache/huggingface
+          key: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+          restore-keys: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-
+      - name: Install and start Ollama
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLLAMA_VERSION: ${{ vars.OLLAMA_VERSION || '' }}   # empty = latest release
+        run: |
+          # Install from the GitHub release (ollama.com/install.sh is not reliably
+          # reachable from runners). Newer releases ship .tar.zst, older .tgz.
+          mkdir -p "$HOME/ollama" /tmp/ollama-dl
+          gh release download $OLLAMA_VERSION --repo ollama/ollama \
+            --pattern 'ollama-linux-amd64.t*' --dir /tmp/ollama-dl
+          f=$(ls /tmp/ollama-dl/ollama-linux-amd64.t* | head -1)
+          case "$f" in
+            *.zst) tar --zstd -xf "$f" -C "$HOME/ollama" ;;
+            *)     tar -xzf "$f" -C "$HOME/ollama" ;;
+          esac
+          echo "$HOME/ollama/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/ollama/bin:$PATH"
+          ollama --version || true
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/version && break; sleep 2; done
+          ollama pull "$OLLAMA_MODEL"
+          ollama pull "$JUDGE_MODEL"
+          [ "$GUARDRAIL_MODEL" = "$JUDGE_MODEL" ] || ollama pull "$GUARDRAIL_MODEL"
+      - name: Build index
+        run: uv run python scripts/build_index.py
+      - name: Run eval against eval/thresholds.json
+        run: uv run python scripts/run_eval.py
+      - name: Save model cache
+        # Runs even when the eval fails, so the next run skips the downloads.
+        if: always() && steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.ollama/models
+            ~/.cache/huggingface
+          key: models-${{ env.OLLAMA_MODEL }}-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-report-${{ github.run_id }}
+          path: |
+            eval/results/
+            /tmp/ollama.log
+          retention-days: 90

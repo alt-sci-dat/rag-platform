@@ -1,0 +1,32 @@
+version: 2
+updates:
+  # Python dependencies (pyproject.toml + uv.lock).
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    labels: ["dependencies"]
+    groups:
+      # Patch and minor bumps land together; majors get their own PR.
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # langchain v1 is blocked on ragas support (see pyproject.toml); migrate deliberately.
+      - dependency-name: "langchain*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "langgraph*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "ragas"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels: ["dependencies", "ci"]
+    groups:
+      actions:
+        patterns: ["*"]

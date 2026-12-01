@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: eval-rag-agent
+  labels:
+    # Enforce the "restricted" Pod Security Standard for everything in the namespace.
+    pod-security.kubernetes.io/enforce: restricted

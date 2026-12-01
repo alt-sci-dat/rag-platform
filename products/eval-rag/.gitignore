@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+chroma_db/
+.pytest_cache/
+.ruff_cache/
+models/
+.sdd/
+coverage.xml
+.coverage
+.mypy_cache/
+
+# Production deployment
+deploy/k8s/base/secrets.env
+backups/
+results/
+eval/results/
+eval/history/

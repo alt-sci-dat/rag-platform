@@ -1,0 +1,24 @@
+# Known vulnerabilities accepted as of 2026-12-01 (pip-audit baseline).
+# CI fails on any vulnerability NOT listed here. Remove lines as upgrades land;
+# never add a line without a note in the PR saying why the risk is accepted.
+# Format: <vuln id>  # <package> <locked version> -> fixed in <versions>
+# chromadb: no fixed release exists. The advisories are about the Chroma server API:
+# remote code via a collection's embedding-function config with trust_remote_code
+# (CVE-2026-45829 pre-auth, PYSEC-2026-3814), and missing tenant checks in Chroma's
+# built-in auth (PYSEC-2026-3813/3815). The production deployment (docker-compose.prod.yml,
+# deploy/k8s) DOES run a Chroma server, so these are accepted only because of these
+# controls, which must stay in place:
+#   - Chroma is never exposed: no published port in compose (backend network only);
+#     in Kubernetes a NetworkPolicy admits only pods labelled chroma-client. The
+#     cluster's CNI must enforce NetworkPolicy (see docs/DEPLOYMENT.md "Security").
+#   - The app sends precomputed vectors and never configures a server-side or
+#     remote-code embedding function, and nothing else writes collection configs.
+#   - Chroma's built-in multi-tenant auth is not used; there is one tenant.
+# Re-check when chromadb ships a fix, and before exposing Chroma to anything else.
+CVE-2026-45829  # chromadb 1.5.9 -> none
+PYSEC-2026-3813  # chromadb 1.5.9 -> none
+PYSEC-2026-3814  # chromadb 1.5.9 -> none
+PYSEC-2026-3815  # chromadb 1.5.9 -> none
+# diskcache: no fixed release exists. Unsafe pickle loading from a cache directory an
+# attacker can write to; pulled in only by ragas in the offline `eval` extra, not the API.
+PYSEC-2026-2447  # diskcache 5.6.3 -> none

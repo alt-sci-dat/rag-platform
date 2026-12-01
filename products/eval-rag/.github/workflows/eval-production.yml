@@ -1,0 +1,163 @@
+name: Production model eval
+
+# Evaluates the model that is actually deployed (Gemini) on the free AI Studio
+# tier, with no billing. The free tier allows only a few requests a day, so each
+# run answers a rotating window of questions and the gate is checked on the
+# latest result for every question over the last 14 days.
+#
+# Setup (both free, no card needed):
+#   - Secret GEMINI_API_KEY: a key from https://aistudio.google.com/apikey.
+#     Without it the workflow skips with a note instead of failing.
+#   - Optional secret GROQ_API_KEY (https://console.groq.com/keys): the judge
+#     becomes Groq Llama 3.3 70B. Without it the judge is Qwen 2.5 3B on the runner.
+# Tune to your quota with repository variables (AI Studio shows your limits):
+#   GEMINI_DAILY_REQUESTS (default 20), GEMINI_RPM (default 4), GEMINI_MODEL.
+
+on:
+  schedule:
+    - cron: "40 9 * * *"   # daily, after the free-tier quota resets (midnight Pacific)
+  workflow_dispatch:
+    inputs:
+      questions:
+        description: "Questions to run (0 = fit the daily request budget)"
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-production
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: Gemini production eval (rolling)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      # The production configuration: Gemini generates and grades its own
+      # answers (no GUARDRAIL_MODEL), with the Groq fallback disabled so every
+      # scored answer comes from Gemini.
+      LLM_PROVIDER: gemini
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+      LLM_RPM: ${{ vars.GEMINI_RPM || '4' }}
+      # The judge must be a different model family from Gemini.
+      JUDGE_PROVIDER: ${{ secrets.GROQ_API_KEY != '' && 'groq' || 'ollama' }}
+      JUDGE_MODEL: ${{ secrets.GROQ_API_KEY != '' && 'llama-3.3-70b-versatile' || 'qwen2.5:3b' }}
+      EVAL_HISTORY: eval/history/production.json
+      EVAL_HISTORY_DAYS: "14"
+      EVAL_MIN_COVERAGE: "0.9"
+      EVAL_MAX_WORKERS: "1"
+      EVAL_TIMEOUT: "600"
+    steps:
+      - name: Skip when no Gemini key is configured
+        if: env.HAS_GEMINI_KEY != 'true'
+        run: |
+          {
+            echo "## Production model eval: skipped"
+            echo
+            echo "Add a free Gemini key from https://aistudio.google.com/apikey as the"
+            echo "repository secret \`GEMINI_API_KEY\` to evaluate the deployed model."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "No GEMINI_API_KEY secret; skipping."
+
+      - uses: actions/checkout@v7
+        if: env.HAS_GEMINI_KEY == 'true'
+      - uses: astral-sh/setup-uv@v7
+        if: env.HAS_GEMINI_KEY == 'true'
+      - name: Install
+        if: env.HAS_GEMINI_KEY == 'true'
+        run: uv python install 3.11 && uv sync --extra eval
+
+      - name: Size today's run to the free quota
+        if: env.HAS_GEMINI_KEY == 'true'
+        env:
+          DAILY: ${{ vars.GEMINI_DAILY_REQUESTS || '20' }}
+          ASKED: ${{ inputs.questions || '0' }}
+        run: |
+          # Each question costs 2 Gemini requests (answer + guardrail grade);
+          # keep 2 requests spare.
+          n="$ASKED"
+          if [ "$n" -le 0 ]; then n=$(( (DAILY - 2) / 2 )); fi
+          if [ "$n" -lt 1 ]; then n=1; fi
+          echo "EVAL_MAX_QUESTIONS=$n" >> "$GITHUB_ENV"
+          # Days since the epoch picks the window, so consecutive days walk the set.
+          echo "EVAL_ROTATION_INDEX=$(( $(date -u +%s) / 86400 ))" >> "$GITHUB_ENV"
+          echo "Running $n questions."
+
+      - name: Restore rolling history
+        if: env.HAS_GEMINI_KEY == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: eval/history
+          key: prod-eval-history-${{ github.run_id }}
+          restore-keys: prod-eval-history-
+
+      - name: Restore model cache
+        if: env.HAS_GEMINI_KEY == 'true'
+        id: models
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.ollama/models
+            ~/.cache/huggingface
+          key: prod-models-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+          restore-keys: prod-models-${{ env.JUDGE_MODEL }}-
+
+      - name: Install and start Ollama (local judge)
+        if: env.HAS_GEMINI_KEY == 'true' && env.JUDGE_PROVIDER == 'ollama'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLLAMA_VERSION: ${{ vars.OLLAMA_VERSION || '' }}
+        run: |
+          mkdir -p "$HOME/ollama" /tmp/ollama-dl
+          gh release download $OLLAMA_VERSION --repo ollama/ollama \
+            --pattern 'ollama-linux-amd64.t*' --dir /tmp/ollama-dl
+          f=$(ls /tmp/ollama-dl/ollama-linux-amd64.t* | head -1)
+          case "$f" in
+            *.zst) tar --zstd -xf "$f" -C "$HOME/ollama" ;;
+            *)     tar -xzf "$f" -C "$HOME/ollama" ;;
+          esac
+          echo "$HOME/ollama/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/ollama/bin:$PATH"
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/version && break; sleep 2; done
+          ollama pull "$JUDGE_MODEL"
+
+      - name: Build index
+        if: env.HAS_GEMINI_KEY == 'true'
+        run: uv run python scripts/build_index.py
+
+      - name: Run eval against eval/thresholds.production.json
+        if: env.HAS_GEMINI_KEY == 'true'
+        run: uv run python scripts/run_eval.py --thresholds eval/thresholds.production.json
+
+      - name: Save rolling history
+        # Saved even when the gate fails, so the answers already paid for count.
+        if: always() && env.HAS_GEMINI_KEY == 'true' && hashFiles('eval/history/production.json') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: eval/history
+          key: prod-eval-history-${{ github.run_id }}
+
+      - name: Save model cache
+        if: always() && env.HAS_GEMINI_KEY == 'true' && steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.ollama/models
+            ~/.cache/huggingface
+          key: prod-models-${{ env.JUDGE_MODEL }}-${{ hashFiles('src/rag/config.py') }}
+
+      - name: Upload eval report
+        if: always() && env.HAS_GEMINI_KEY == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: production-eval-${{ github.run_id }}
+          path: |
+            eval/results/
+            eval/history/
+          retention-days: 90

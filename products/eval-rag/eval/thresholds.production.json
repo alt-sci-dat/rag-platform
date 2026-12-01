@@ -1,0 +1,17 @@
+{
+  "_comment": "Gates for the production-model eval (.github/workflows/eval-production.yml): the deployed Gemini generator, self-grading guardrail as in production, Groq Llama 3.3 70B or local Qwen 2.5 3B judge. Scored on the latest result per question over a rolling 14-day window, because the free Gemini tier allows only ~10 questions a day. Starts at the same values as eval/thresholds.json (the small-model baseline); ratchet up once the first full rolling window has run, and lower only with a reason in the PR.",
+  "min": {
+    "faithfulness": 0.75,
+    "answer_relevancy": 0.75,
+    "context_precision": 0.8,
+    "answerable_pass_rate": 0.8,
+    "unanswerable_pass_rate": 0.6,
+    "adversarial_pass_rate": 0.6
+  },
+  "max": {
+    "faithfulness_failed_fraction": 0.2,
+    "answer_relevancy_failed_fraction": 0.2,
+    "context_precision_failed_fraction": 0.2
+  },
+  "min_testset_size": 50
+}

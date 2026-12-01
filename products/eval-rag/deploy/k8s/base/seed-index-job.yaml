@@ -1,0 +1,42 @@
+# Loads docs/corpus (baked into the image) into the shared Chroma server. It is
+# idempotent, and it deletes itself 10 minutes after finishing, so the next
+# `kubectl apply -k` (for example with a new image tag) re-seeds automatically.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-index
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: seed-index, chroma-client: "true"}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      # Service-link env vars (CHROMA_PORT=tcp://...) would clash with app
+      # and Chroma settings of the same name.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: seed
+          image: eval-rag-agent
+          command: ["python", "scripts/build_index.py"]
+          envFrom:
+            - configMapRef: {name: api-config}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 1536Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
