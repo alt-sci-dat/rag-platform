@@ -354,7 +354,7 @@ ormsgpack==1.12.2
     # via langgraph-checkpoint
 overrides==7.7.0
     # via chromadb
-packaging==25.0
+packaging==26.4
     # via
     #   build
     #   gradio
