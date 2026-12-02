@@ -5,11 +5,11 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-import numpy as np
 from opentelemetry import trace
 from ragplatform.identity import DEFAULT_TENANT
 from ragplatform.llm import LLMGateway, Pacer, groq_provider, ollama_provider
 from ragplatform.observability import METRICS
+from ragplatform.retrieval import Hit, VectorStore
 
 from app.config import settings
 from app.models import ChatResponse, Citation
@@ -149,8 +149,9 @@ def parse_citations(answer: str, chunks: list[dict]) -> tuple[str, list[Citation
 
 
 class RAGEngine:
-    def __init__(self, collection: Any, embedder: Any):
-        # A chromadb Collection, or engine.SelfHealingCollection wrapping one.
+    def __init__(self, store: VectorStore | None, embedder: Any, collection: str = "docchat"):
+        # Tenant-scoped vector store (ragplatform.retrieval): Chroma or pgvector.
+        self.store = store
         self.collection = collection
         self.embedder = embedder
         # Provider chain with retries, fallback and circuit breakers (ragplatform.llm).
@@ -162,71 +163,47 @@ class RAGEngine:
         # consistently.
         self.history, self.cache = build_state(settings.redis_url, settings.session_ttl_s)
 
-    def retrieve(self, query: str, owner_id: str) -> list[dict]:
-        """Return the top-k chunks for ``query``, only ever from ``owner_id``'s documents.
+    @property
+    def _store(self) -> VectorStore:
+        if self.store is None:
+            raise RuntimeError("RAGEngine has no vector store")
+        return self.store
+
+    def retrieve(
+        self, query: str, owner_id: str, tenant_id: str = DEFAULT_TENANT
+    ) -> list[dict]:
+        """Return the top-k chunks for ``query``, only ever from ``owner_id``'s
+        documents in ``tenant_id``.
 
         The approximate (HNSW) search applies the owner filter while walking the
         graph. When many users hold near-identical chunks (several users uploading
         the same PDF), the walk can miss most of one user's chunks and return fewer
-        than k, or none. If it comes back short while the user has more chunks,
-        fall back to an exact search over just that user's vectors.
+        than k. If it comes back short while the user has more chunks, fall back to
+        an exact search over just that user's vectors. (pgvector's iterative index
+        scan makes this rare; Chroma needs it.)
         """
         if not owner_id:
             raise ValueError("owner_id is required")
-        where: Any = {"owner": owner_id}
+        where = {"owner": owner_id}
+        store = self._store
         with tracer.start_as_current_span("rag.retrieve") as span:
             span.set_attribute("rag.top_k", settings.top_k)
-            query_emb = self.embedder.encode(query).tolist()
-            results = self.collection.query(
-                query_embeddings=[query_emb],
-                n_results=settings.top_k,
-                where=where,
-            )
-            ids = results["ids"][0]
-            metadatas = (results["metadatas"] or [[]])[0]
-            documents = (results["documents"] or [[]])[0]
-            distances = (results["distances"] or [[]])[0]
-            chunks = []
-            for i in range(len(ids)):
-                chunks.append({
-                    "id": ids[i],
-                    "metadata": metadatas[i],
-                    "document": documents[i],
-                    "distance": distances[i] if i < len(distances) else 0,
-                })
-            if len(chunks) < settings.top_k:
-                available = len(self.collection.get(where=where, include=[])["ids"])
-                if available > len(chunks):
+            span.set_attribute("rag.vector_backend", store.backend)
+            query_emb = [float(x) for x in self.embedder.encode(query)]
+            hits = store.search(tenant_id, self.collection, query_emb, settings.top_k, where)
+            if len(hits) < settings.top_k:
+                available = store.count(tenant_id, self.collection, where)
+                if available > len(hits):
                     logger.info(
                         "ANN search returned %d of %d chunks for an owner; using exact search",
-                        len(chunks), available,
+                        len(hits), available,
                     )
                     span.set_attribute("rag.exact_search", True)
-                    chunks = self._exact_search(query_emb, where)
-            span.set_attribute("rag.documents_retrieved", len(chunks))
-        return chunks
-
-    def _exact_search(self, query_emb: list[float], where: Any) -> list[dict]:
-        """Cosine top-k over one owner's vectors (a user's own few PDFs)."""
-        got = self.collection.get(where=where, include=["embeddings", "metadatas", "documents"])
-        if not got["ids"]:
-            return []
-        matrix = np.asarray(got["embeddings"], dtype=np.float32)
-        q = np.asarray(query_emb, dtype=np.float32)
-        norms = np.linalg.norm(matrix, axis=1) * (np.linalg.norm(q) or 1.0)
-        distances = 1.0 - (matrix @ q) / np.where(norms == 0, 1.0, norms)
-        order = np.argsort(distances, kind="stable")[: settings.top_k]
-        metadatas = got["metadatas"] or []
-        documents = got["documents"] or []
-        return [
-            {
-                "id": got["ids"][i],
-                "metadata": metadatas[i],
-                "document": documents[i],
-                "distance": float(distances[i]),
-            }
-            for i in order
-        ]
+                    hits = store.search(
+                        tenant_id, self.collection, query_emb, settings.top_k, where, exact=True
+                    )
+            span.set_attribute("rag.documents_retrieved", len(hits))
+        return [_chunk(h) for h in hits]
 
     def _call_llm(self, messages: list[dict]) -> str:
         if self.llm is None:
@@ -236,7 +213,9 @@ class RAGEngine:
             return FAKE_ANSWER
         return self.llm.complete(messages).text
 
-    def answer(self, question: str, owner_id: str) -> ChatResponse:
+    def answer(
+        self, question: str, owner_id: str, tenant_id: str = DEFAULT_TENANT
+    ) -> ChatResponse:
         if not owner_id:
             raise ValueError("owner_id is required")
         question = question.strip()
@@ -249,7 +228,7 @@ class RAGEngine:
         if cached is not None:
             return cached
 
-        chunks = self.retrieve(question, owner_id)
+        chunks = self.retrieve(question, owner_id, tenant_id)
         if not chunks:
             return ChatResponse(answer=NO_DOCS_MESSAGE, citations=[])
 
@@ -283,48 +262,42 @@ class RAGEngine:
         """Drop cached answers after this owner's documents change."""
         self.cache.invalidate_owner(owner_id)
 
-    def get_indexed_docs(self, owner_id: str) -> list[str]:
+    def get_indexed_docs(self, owner_id: str, tenant_id: str = DEFAULT_TENANT) -> list[str]:
         if not owner_id:
             return []
-        metas = self.collection.get(where={"owner": owner_id}, include=["metadatas"])["metadatas"] or []
-        return sorted({str(m["filename"]) for m in metas if m})
+        records = self._store.get(tenant_id, self.collection, {"owner": owner_id})
+        return sorted({str(r.metadata["filename"]) for r in records if r.metadata.get("filename")})
 
-    def get_chunk_count(self, owner_id: str) -> int:
+    def get_chunk_count(self, owner_id: str, tenant_id: str = DEFAULT_TENANT) -> int:
         if not owner_id:
             return 0
-        return len(self.collection.get(where={"owner": owner_id}, include=[])["ids"])
+        return self._store.count(tenant_id, self.collection, {"owner": owner_id})
 
     def owner_tenant(self, owner_id: str) -> str | None:
-        """The tenant an owner's documents belong to, or None if they have none."""
-        got = self.collection.get(where={"owner": owner_id}, include=["metadatas"], limit=1)
-        metas = got["metadatas"] or []
-        if not metas:
-            return None
-        return str((metas[0] or {}).get("tenant") or DEFAULT_TENANT)
+        """The tenant an owner's documents belong to, or None if they have none.
+        Reads across tenants: admin checks only."""
+        got = self._store.get(None, self.collection, {"owner": owner_id}, limit=1)
+        return got[0].tenant_id if got else None
 
-    def delete_owner_documents(self, owner_id: str) -> int:
-        """Delete every chunk owned by ``owner_id`` and its history. Returns the chunk count removed."""
+    def delete_owner_documents(self, owner_id: str, tenant_id: str = DEFAULT_TENANT) -> int:
+        """Delete every chunk ``owner_id`` holds in ``tenant_id``, and their history.
+        Returns the number of chunks removed."""
         if not owner_id:
             raise ValueError("owner_id is required")
-        ids = self.collection.get(where={"owner": owner_id}, include=[])["ids"]
-        if ids:
-            self.collection.delete(ids=ids)
+        removed = self._store.delete(tenant_id, self.collection, {"owner": owner_id})
         self.clear_history(owner_id)
-        return len(ids)
+        return removed
 
     def list_owners(self, tenant_id: str = DEFAULT_TENANT) -> list[dict]:
         """Per-owner document names and chunk counts in one tenant (admin view).
 
-        Chunks stored before tenants existed have no ``tenant`` and belong to the
-        default tenant. Reads only metadata, but scans every chunk: fine for an
-        admin call, not a hot path.
+        Reads only metadata, but scans the tenant's chunks: fine for an admin
+        call, not a hot path.
         """
-        metas = self.collection.get(include=["metadatas"])["metadatas"] or []
         owners: dict[str, dict] = {}
-        for m in metas:
-            if not m or not m.get("owner"):
-                continue
-            if str(m.get("tenant") or DEFAULT_TENANT) != tenant_id:
+        for r in self._store.get(tenant_id, self.collection):
+            m = r.metadata
+            if not m.get("owner"):
                 continue
             entry = owners.setdefault(
                 str(m["owner"]), {"owner_id": m["owner"], "label": "", "documents": set(), "chunks": 0}
@@ -336,3 +309,7 @@ class RAGEngine:
             {**e, "documents": sorted(e["documents"])}
             for e in sorted(owners.values(), key=lambda e: e["owner_id"])
         ]
+
+
+def _chunk(hit: Hit) -> dict:
+    return {"id": hit.id, "metadata": hit.metadata, "document": hit.text, "distance": hit.distance}

@@ -1,5 +1,9 @@
 """Process-wide singletons: vector store, embedder and RAG engine.
 
+The vector store is Chroma (``VECTOR_BACKEND=chroma``, the default) or Postgres
+with pgvector (``VECTOR_BACKEND=pgvector``), both behind
+``ragplatform.retrieval.VectorStore``.
+
 Import the module (``import app.engine as engine``) and read attributes at call
 time. ``from app.engine import rag_engine`` copies the value at import time,
 which is ``None`` until :func:`init` has run.
@@ -16,18 +20,21 @@ import time
 import chromadb
 import numpy as np
 from chromadb.config import Settings as ChromaSettings
+from ragplatform.db import Database
+from ragplatform.retrieval import ChromaVectorStore, PgVectorStore, VectorStore
 
 from app.config import settings
 from app.rag import RAGEngine
 
 logger = logging.getLogger(__name__)
 
-collection = None
+collection = None  # the Chroma collection (VECTOR_BACKEND=chroma only)
+store: VectorStore | None = None
 embedder = None
 rag_engine: RAGEngine | None = None
 chroma_client = None
 model_ready = threading.Event()
-# How long startup waits for a shared Chroma server before giving up.
+# How long startup waits for a shared Chroma server or Postgres before giving up.
 CHROMA_STARTUP_WAIT_S = 120.0
 
 _init_lock = threading.Lock()
@@ -148,46 +155,70 @@ class SelfHealingCollection:
 
 
 def check_vector_store() -> None:
-    """Readiness: the Chroma server answers and our collection exists."""
-    if chroma_client is None or collection is None:
+    """Readiness: the vector store answers (and the Chroma collection exists)."""
+    if store is None:
         raise RuntimeError("engine not initialised")
-    collection.count()
+    if collection is not None:
+        collection.count()
+    else:
+        store.ping()
+
+
+def _connect_chroma(name: str) -> VectorStore:
+    global chroma_client, collection
+    chroma_client = make_chroma_client()
+    collection = SelfHealingCollection(
+        chroma_client, name, metadata={"hnsw:space": "cosine", "embed_model": settings.embed_model}
+    )
+    return ChromaVectorStore({name: collection})
+
+
+def _connect_pgvector(name: str, dim: int) -> VectorStore:
+    url = settings.vector_database_url or settings.database_url
+    if not url:
+        raise RuntimeError("VECTOR_BACKEND=pgvector needs VECTOR_DATABASE_URL or DATABASE_URL")
+    pg = PgVectorStore(Database(url))
+    pg.ensure_collection(name, dim)
+    return pg
 
 
 def init() -> None:
-    global collection, chroma_client, embedder, rag_engine
+    global collection, chroma_client, embedder, rag_engine, store
     with _init_lock:
         if model_ready.is_set():
             return
         embedder = build_embedder(settings.embed_model)
-        # A shared Chroma server may still be starting (all pods start together on a
-        # fresh deploy): wait for it rather than crash-looping.
+        name = collection_name_for(settings.embed_model)
+        remote = settings.vector_backend == "pgvector" or bool(settings.chroma_host)
+        # A shared Chroma server or Postgres may still be starting (all pods start
+        # together on a fresh deploy): wait for it rather than crash-looping.
         deadline = time.monotonic() + CHROMA_STARTUP_WAIT_S
         while True:
             try:
-                chroma_client = make_chroma_client()
-                collection = SelfHealingCollection(
-                    chroma_client,
-                    collection_name_for(settings.embed_model),
-                    metadata={"hnsw:space": "cosine", "embed_model": settings.embed_model},
-                )
+                if settings.vector_backend == "pgvector":
+                    dim = len(embedder.encode("dimension probe"))
+                    store = _connect_pgvector(name, dim)
+                else:
+                    store = _connect_chroma(name)
                 break
             except Exception as exc:  # noqa: BLE001
-                if not settings.chroma_host or time.monotonic() > deadline:
+                if not remote or time.monotonic() > deadline:
                     raise
-                logger.warning("Chroma at %s not reachable yet (%s); retrying",
-                               settings.chroma_host, exc)
+                logger.warning("Vector store (%s) not reachable yet (%s); retrying",
+                               settings.vector_backend, exc)
                 time.sleep(3)
-        rag_engine = RAGEngine(collection, embedder)
+        rag_engine = RAGEngine(store, embedder, name)
         model_ready.set()
-        logger.info("DocChat engine ready (embed_model=%s)", settings.embed_model)
+        logger.info("DocChat engine ready (embed_model=%s, vector_backend=%s)",
+                    settings.embed_model, settings.vector_backend)
 
 
 def cleanup() -> None:
-    global collection, chroma_client, embedder, rag_engine
+    global collection, chroma_client, embedder, rag_engine, store
     with _init_lock:
         model_ready.clear()
         rag_engine = None
         collection = None
+        store = None
         embedder = None
         chroma_client = None

@@ -39,7 +39,7 @@ from rag.evaluate import (
 )
 from rag.graph import build_graph
 from rag.llm import generator_model, get_grader_llm, get_judge_llm, get_llm
-from rag.vectorstore import get_embeddings, load_vectorstore
+from rag.vectorstore import get_embeddings, open_vectorstore
 
 
 def _markdown(report: dict) -> str:
@@ -151,7 +151,7 @@ def main() -> None:
 
     # Generator: primary model only, so every scored answer comes from the
     # model under test and never from the judge's model family.
-    vs = load_vectorstore(get_embeddings(s.embedding_model), s.chroma_dir, s.collection_name)
+    vs = open_vectorstore(s, get_embeddings(s.embedding_model))
     app = build_graph(vs, get_llm(s, fallback=False), s, grader=get_grader_llm(s))
     # A quota-limited run keeps what it answered rather than losing everything.
     records = run_testset(app, selected, stop_on_error=args.max_questions > 0)

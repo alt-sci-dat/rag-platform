@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from typing import Any
+
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
+from ragplatform.identity import DEFAULT_TENANT
 
 
 def get_embeddings(model_name: str):
@@ -103,3 +106,56 @@ def load_vectorstore(
 
 def retrieve(vs: Chroma, query: str, k: int) -> list[Document]:
     return vs.similarity_search(query, k=k)
+
+
+class PlatformVectorStore:
+    """The graph's ``similarity_search`` over a shared ``ragplatform.retrieval``
+    store (VECTOR_BACKEND=pgvector). The eval corpus is one shared knowledge base,
+    so it lives in the default tenant."""
+
+    def __init__(self, store: Any, embeddings: Any, collection: str,
+                 tenant_id: str = DEFAULT_TENANT):
+        self.store = store
+        self.embeddings = embeddings
+        self.collection = collection
+        self.tenant_id = tenant_id
+
+    def similarity_search(self, query: str, k: int = 4, **_: Any) -> list[Document]:
+        emb = self.embeddings.embed_query(query)
+        hits = self.store.search(self.tenant_id, self.collection, emb, k)
+        return [Document(page_content=h.text, metadata=h.metadata) for h in hits]
+
+    def count(self) -> int:
+        return int(self.store.count(self.tenant_id, self.collection))
+
+    def ids(self) -> set[str]:
+        return {r.id for r in self.store.get(self.tenant_id, self.collection)}
+
+    def upsert(self, chunks: list[Document], ids: list[str]) -> None:
+        texts = [c.page_content for c in chunks]
+        vectors = self.embeddings.embed_documents(texts)
+        self.store.upsert(self.tenant_id, self.collection, ids, texts, vectors,
+                          [dict(c.metadata) for c in chunks])
+
+    def delete(self, ids: list[str]) -> int:
+        return int(self.store.delete(self.tenant_id, self.collection, ids=ids))
+
+
+def make_pgvector_store(settings, embeddings) -> PlatformVectorStore:
+    from ragplatform.db import Database
+    from ragplatform.retrieval import PgVectorStore
+
+    if not settings.vector_database_url:
+        raise ValueError("VECTOR_BACKEND=pgvector needs VECTOR_DATABASE_URL or DATABASE_URL")
+    pg = PgVectorStore(Database(settings.vector_database_url))
+    pg.ensure_collection(settings.collection_name, len(embeddings.embed_query("dimension probe")))
+    return PlatformVectorStore(pg, embeddings, settings.collection_name)
+
+
+def open_vectorstore(settings, embeddings) -> Any:
+    """The configured store for serving and evaluation."""
+    if settings.vector_backend == "pgvector":
+        return make_pgvector_store(settings, embeddings)
+    client = make_chroma_client(settings) if settings.chroma_host else None
+    return load_vectorstore(embeddings, settings.chroma_dir, settings.collection_name,
+                            client=client)
