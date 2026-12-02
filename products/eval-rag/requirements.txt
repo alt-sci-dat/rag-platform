@@ -609,7 +609,7 @@ websockets==15.0.1
     #   langgraph-sdk
     #   langsmith
     #   uvicorn
-xxhash==3.7.0
+xxhash==4.1.0
     # via
     #   langgraph
     #   langsmith
