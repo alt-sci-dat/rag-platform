@@ -260,7 +260,7 @@ narwhals==2.22.1
     # via scikit-learn
 networkx==3.6.1
     # via torch
-numpy==1.26.4
+numpy==2.4.6
     # via
     #   chromadb
     #   gradio
