@@ -4,6 +4,7 @@ from typing import Any
 import fitz
 import tiktoken
 from chromadb.api.types import Metadata
+from ragplatform.identity import DEFAULT_TENANT
 
 from app.config import settings
 
@@ -127,11 +128,13 @@ def ingest_pdf(
     embedder,
     owner_id: str,
     owner_label: str = "",
+    tenant_id: str = DEFAULT_TENANT,
 ) -> dict:
     """Full pipeline: extract → chunk → embed → upsert to ChromaDB.
 
     Every chunk is tagged with ``owner`` (the authenticated user's opaque id), which
-    retrieval always filters on, and ``owner_label`` (a display name for admins).
+    retrieval always filters on, ``owner_label`` (a display name for admins) and
+    ``tenant`` (the owner's organisation, which scopes the admin views).
     """
     if not owner_id:
         raise ValueError("owner_id is required")
@@ -155,6 +158,7 @@ def ingest_pdf(
             "chunk_id": ch["chunk_id"],
             "owner": ch["owner"],
             "owner_label": ch["owner_label"],
+            "tenant": tenant_id,
         }
         for ch in all_chunks
     ]

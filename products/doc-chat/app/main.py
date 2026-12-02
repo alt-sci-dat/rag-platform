@@ -22,6 +22,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from ragplatform.admin import admin_router
+from ragplatform.audit import DENIED, fingerprint
 from ragplatform.http import (
     BodySizeLimitMiddleware,
     EarlyAuthMiddleware,
@@ -30,6 +32,7 @@ from ragplatform.http import (
 )
 from ragplatform.identity import ROLE_ADMIN, ROLE_USER, AuthConfigError, Authenticator, AuthError, Principal
 from ragplatform.observability import METRICS, install_observability
+from ragplatform.services import PlatformServices
 
 import app.engine as engine
 from app.config import settings
@@ -64,6 +67,8 @@ def _build_authenticator() -> tuple[Authenticator | None, str]:
 
 
 authenticator, auth_config_error = _build_authenticator()
+# Database, tenant directory and audit log (DATABASE_URL, TENANT_MODE).
+services = PlatformServices.from_env(service="docchat")
 limiter = build_rate_limiter(
     settings.rate_limit_per_minute,
     settings.redis_url,
@@ -88,9 +93,11 @@ async def lifespan(app: FastAPI):
         logger.warning("AUTH_MODE=dev: tokens are signed with a shared dev secret")
     if settings.llm_provider == "fake":
         logger.warning("LLM_PROVIDER=fake: answers are synthetic. Use only for load tests.")
+    await run_in_threadpool(services.startup)
     await run_in_threadpool(engine.init)
     yield
     engine.cleanup()
+    services.shutdown()
 
 
 app = FastAPI(title="DocChat", version="1.3.0", lifespan=lifespan)
@@ -126,8 +133,12 @@ async def current_principal(
     if authenticator is None:
         raise HTTPException(status_code=503, detail="Auth is not configured")
     try:
-        # JWKS fetches are blocking network calls; keep them off the event loop.
-        return await run_in_threadpool(authenticator.authenticate, creds.credentials if creds else None)
+        # JWKS fetches and tenant lookups block; keep them off the event loop.
+        principal = await run_in_threadpool(
+            authenticator.authenticate, creds.credentials if creds else None
+        )
+        await run_in_threadpool(services.tenants.admit, principal)
+        return principal
     except AuthError as e:
         raise HTTPException(status_code=e.status, detail=e.detail, headers=e.headers) from None
 
@@ -137,6 +148,9 @@ def require_role(role: str):
 
     async def dependency(principal: Principal = Depends(current_principal)) -> Principal:
         if not principal.has_role(role):
+            await run_in_threadpool(
+                services.audit.record, "access_denied", principal, target=role, outcome=DENIED
+            )
             err = AuthError(403, f"Requires the {role} role")
             raise HTTPException(status_code=err.status, detail=err.detail, headers=err.headers)
         wait = limiter.acquire(principal.id)
@@ -191,8 +205,6 @@ async def health():
 
 
 def _redis_check() -> None:
-    from app.state import redis_client
-
     if not redis_client(settings.redis_url).ping():
         raise RuntimeError("redis ping failed")
 
@@ -205,7 +217,7 @@ async def ready() -> JSONResponse:
     (limits fall back to per-replica, history and cache degrade) and the check
     reads "degraded". Unauthenticated, for load balancers; details stay in the logs.
     """
-    checks = {"vector_store": engine.check_vector_store}
+    checks = {"vector_store": engine.check_vector_store, **services.ready_checks()}
     soft = set()
     if settings.redis_url:
         checks["redis"] = _redis_check
@@ -235,7 +247,12 @@ async def ready() -> JSONResponse:
 async def me(user: Principal = Depends(require_user)):
     """Who the API thinks the caller is, and their roles."""
     return MeResponse(
-        id=user.id, subject=user.subject, issuer=user.issuer, name=user.name, roles=sorted(user.roles)
+        id=user.id,
+        subject=user.subject,
+        issuer=user.issuer,
+        name=user.name,
+        roles=sorted(user.roles),
+        tenant_id=user.tenant_id,
     )
 
 
@@ -274,6 +291,7 @@ async def upload(
         staged,
         user.id,
         user.name or user.subject,
+        user.tenant_id,
     )
 
     rag.invalidate_cache(user.id)
@@ -282,6 +300,13 @@ async def upload(
     METRICS.ingested_pages.inc(pages)
     METRICS.ingested_chunks.inc(chunks)
     logger.info("Documents ingested", extra={"files": len(results), "pages": pages, "chunks": chunks})
+    await run_in_threadpool(
+        services.audit.record,
+        "upload",
+        user,
+        target=", ".join(r["filename"] for r in results),
+        details={"files": len(results), "pages": pages, "chunks": chunks},
+    )
     return UploadResponse(
         filename=", ".join(r["filename"] for r in results),
         pages=sum(r["pages"] for r in results),
@@ -319,7 +344,9 @@ def _remove_files(staged: list[tuple[str, str]]) -> None:
             pass
 
 
-def _ingest_all(staged: list[tuple[str, str]], owner_id: str, owner_label: str) -> list[dict]:
+def _ingest_all(
+    staged: list[tuple[str, str]], owner_id: str, owner_label: str, tenant_id: str
+) -> list[dict]:
     results = []
     try:
         for filename, tmp_path in staged:
@@ -332,6 +359,7 @@ def _ingest_all(staged: list[tuple[str, str]], owner_id: str, owner_label: str) 
                         engine.embedder,
                         owner_id,
                         owner_label,
+                        tenant_id,
                     )
                 )
             except ValueError as e:
@@ -354,15 +382,26 @@ async def chat(
         raise HTTPException(
             status_code=422, detail=f"question exceeds {settings.max_question_chars} characters"
         )
-    return await run_blocking(
+    response = await run_blocking(
         settings.request_timeout_s, "generating an answer", rag.answer, req.question, user.id
     )
+    await run_in_threadpool(
+        services.audit.record,
+        "chat",
+        user,
+        details={
+            "question_fp": fingerprint(req.question.strip()),
+            "citations": len(getattr(response, "citations", []) or []),
+        },
+    )
+    return response
 
 
 @app.post("/clear", response_model=StatusResponse)
 async def clear(user: Principal = Depends(require_user), rag: RAGEngine = Depends(get_engine)):
     """Forget the caller's conversation history (their documents stay indexed)."""
     rag.clear_history(user.id)
+    await run_in_threadpool(services.audit.record, "history_clear", user)
     return StatusResponse(message="Conversation cleared")
 
 
@@ -373,6 +412,10 @@ async def reset(user: Principal = Depends(require_user), rag: RAGEngine = Depend
         settings.request_timeout_s, "deleting documents", rag.delete_owner_documents, user.id
     )
     logger.info("User %s reset their documents (%d chunks)", user.id, removed)
+    await run_in_threadpool(
+        services.audit.record, "documents_delete", user, target=user.id,
+        details={"chunks": removed},
+    )
     return StatusResponse(message=f"Removed {removed} chunks")
 
 
@@ -383,10 +426,12 @@ OwnerPath = Path(..., pattern=OWNER_ID_PATTERN, description="Owner id from GET /
 
 @app.get("/admin/owners", response_model=list[OwnerSummary])
 async def admin_owners(
-    _admin: Principal = Depends(require_admin), rag: RAGEngine = Depends(get_engine)
+    admin: Principal = Depends(require_admin), rag: RAGEngine = Depends(get_engine)
 ):
-    """Every user who has documents indexed, with their document names and chunk counts."""
-    return await run_blocking(settings.request_timeout_s, "listing owners", rag.list_owners)
+    """Every user in the admin's tenant with documents indexed: names and chunk counts."""
+    return await run_blocking(
+        settings.request_timeout_s, "listing owners", rag.list_owners, admin.tenant_id
+    )
 
 
 @app.post("/admin/owners/{owner_id}/reset", response_model=StatusResponse)
@@ -395,9 +440,23 @@ async def admin_reset_owner(
     admin: Principal = Depends(require_admin),
     rag: RAGEngine = Depends(get_engine),
 ):
-    """Delete one user's documents and history (e.g. offboarding or a data request)."""
+    """Delete one user's documents and history (e.g. offboarding or a data request).
+
+    Only users of the admin's own tenant: anyone else reads as not found.
+    """
+    owner_tenant = await run_in_threadpool(rag.owner_tenant, owner_id)
+    if owner_tenant is not None and owner_tenant != admin.tenant_id:
+        raise HTTPException(status_code=404, detail="No such owner in your tenant")
     removed = await run_blocking(
         settings.request_timeout_s, "deleting documents", rag.delete_owner_documents, owner_id
     )
     logger.warning("Admin %s deleted %d chunks owned by %s", admin.id, removed, owner_id)
+    await run_in_threadpool(
+        services.audit.record, "admin_documents_delete", admin, target=owner_id,
+        details={"chunks": removed},
+    )
     return StatusResponse(message=f"Removed {removed} chunks for owner {owner_id}")
+
+
+# Shared admin routes: GET /admin/audit, GET /admin/tenant.
+app.include_router(admin_router(require_admin, services))

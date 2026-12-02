@@ -13,7 +13,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from ragplatform.identity import ROLE_ADMIN, ROLE_USER, AuthConfigError, Authenticator, AuthError, Principal
+from ragplatform.admin import admin_router
+from ragplatform.audit import DENIED, fingerprint
 from ragplatform.observability import install_observability
+from ragplatform.services import PlatformServices
 from ragplatform.http import BodySizeLimitMiddleware, build_rate_limiter, retry_after_header
 
 logger = logging.getLogger(__name__)
@@ -40,6 +43,7 @@ class MeResponse(BaseModel):
     issuer: str
     name: str
     roles: list[str]
+    tenant_id: str
 
 
 class ConfigError(RuntimeError):
@@ -96,12 +100,14 @@ def _index_check(vs, collection_name: str) -> Callable[[], None]:
     return check
 
 
-def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
+def create_app(graph=None, settings=None, ready_checks=None, services=None) -> FastAPI:
     """Build the API.
 
     `ready_checks` maps a name to a zero-argument callable that raises when a
     dependency is unavailable; `/ready` runs them all. When the real graph is built
-    on startup, a vector-index check is added automatically.
+    on startup, a vector-index check is added automatically. `services` are the
+    platform's database, tenant directory and audit log (from the environment by
+    default: DATABASE_URL, TENANT_MODE).
     """
     if settings is None:
         from rag.config import get_settings
@@ -115,7 +121,11 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
         authenticator = None
         auth_config_error = str(e)
     limiter = build_rate_limiter(settings.rate_limit_per_minute, settings.redis_url)
+    if services is None:
+        services = PlatformServices.from_env(service="eval-rag-agent")
+    platform: PlatformServices = services
     checks: dict[str, Callable[[], None]] = dict(ready_checks or {})
+    checks.update(platform.ready_checks())
     # Checks whose failure degrades the service without breaking it: they are reported
     # but keep the replica in rotation (taking every replica out because the shared
     # rate limiter is down would turn a degraded service into an outage).
@@ -138,11 +148,14 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
             logger.warning("AUTH_MODE=none: the API is open to unauthenticated callers")
         elif authenticator.mode == "dev":
             logger.warning("AUTH_MODE=dev: tokens are signed with a shared dev secret")
+        # Database schema first (a no-op without DATABASE_URL).
+        await run_in_threadpool(platform.startup)
         # Build the real graph on startup, unless one was injected (tests).
         if getattr(app.state, "graph", None) is None:
             app.state.graph, vs = await run_in_threadpool(_build_default_graph, settings)
             checks.setdefault("vector_index", _index_check(vs, settings.collection_name))
         yield
+        platform.shutdown()
 
     app = FastAPI(title="Evaluated RAG Agent", lifespan=lifespan)
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
@@ -163,14 +176,20 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Auth is not configured")
         token = creds.credentials if creds else None
         try:
-            # JWKS fetches are blocking network calls; keep them off the event loop.
-            return await run_in_threadpool(authenticator.authenticate, token)
+            # JWKS fetches and tenant lookups block; keep them off the event loop.
+            principal = await run_in_threadpool(authenticator.authenticate, token)
+            await run_in_threadpool(platform.tenants.admit, principal)
+            return principal
         except AuthError as e:
             raise HTTPException(e.status, e.detail, headers=e.headers) from None
 
     def require_role(role: str):
         async def dependency(principal: Principal = Depends(current_principal)) -> Principal:
             if not principal.has_role(role):
+                await run_in_threadpool(
+                    platform.audit.record, "access_denied", principal, target=role,
+                    outcome=DENIED,
+                )
                 err = AuthError(403, f"Requires the {role} role")
                 raise HTTPException(err.status, err.detail, headers=err.headers)
             wait = limiter.acquire(principal.id)
@@ -216,7 +235,7 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
 
     @app.post("/query", response_model=QueryResponse)
     async def query(
-        req: QueryRequest, _user: Principal = Depends(require_role(ROLE_USER))
+        req: QueryRequest, user: Principal = Depends(require_role(ROLE_USER))
     ) -> QueryResponse:
         question = req.question.strip()
         if not question:
@@ -241,6 +260,16 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
                 status.HTTP_504_GATEWAY_TIMEOUT, "Timed out while generating an answer"
             ) from None
         sources = sorted({d.metadata.get("source", "") for d in out.get("documents", [])})
+        await run_in_threadpool(
+            platform.audit.record,
+            "query",
+            user,
+            details={
+                "question_fp": fingerprint(question),
+                "confident": bool(out.get("confident", True)),
+                "sources": len([s for s in sources if s]),
+            },
+        )
         return QueryResponse(
             answer=out["answer"],
             confident=out.get("confident", True),
@@ -257,6 +286,7 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
             issuer=principal.issuer,
             name=principal.name,
             roles=sorted(principal.roles),
+            tenant_id=principal.tenant_id,
         )
 
     @app.post("/admin/reload-index")
@@ -272,7 +302,11 @@ def create_app(graph=None, settings=None, ready_checks=None) -> FastAPI:
         graph, vs = await run_in_threadpool(_build_default_graph, settings)
         app.state.graph = graph
         checks["vector_index"] = _index_check(vs, settings.collection_name)
+        await run_in_threadpool(platform.audit.record, "index_reload", admin)
         return {"status": "reloaded"}
+
+    # Shared admin routes: GET /admin/audit, GET /admin/tenant.
+    app.include_router(admin_router(require_role(ROLE_ADMIN), platform))
 
     return app
 

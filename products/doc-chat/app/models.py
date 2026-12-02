@@ -46,6 +46,7 @@ class MeResponse(BaseModel):
     issuer: str
     name: str
     roles: list[str]
+    tenant_id: str
 
 
 class OwnerSummary(BaseModel):

@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     auth_user_roles: str = ""
     dev_jwt_secret: str = ""
     auth_leeway_s: int = Field(30, ge=0)
+    # Multi-tenancy: the token claim naming the caller's organisation (e.g. "tid",
+    # "org_id"); empty puts everyone in DEFAULT_TENANT. TENANT_MODE and
+    # DATABASE_URL are read by the shared platform (ragplatform.services).
+    oidc_tenant_claim: str = ""
+    default_tenant: str = "default"
     # Token bucket per user. 0 disables.
     rate_limit_per_minute: int = Field(30, ge=0)
     max_question_chars: int = Field(2000, gt=0, le=4096)
@@ -81,6 +86,8 @@ class Settings(BaseSettings):
             user_roles=_csv(self.auth_user_roles),
             dev_secret=self.dev_jwt_secret,
             leeway_s=self.auth_leeway_s,
+            tenant_claim=self.oidc_tenant_claim.strip(),
+            default_tenant=self.default_tenant.strip() or "default",
         )
 
     @property

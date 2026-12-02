@@ -102,6 +102,8 @@ def get_auth_config() -> AuthConfig:
         user_roles=_csv("AUTH_USER_ROLES"),
         dev_secret=os.getenv("DEV_JWT_SECRET", ""),
         leeway_s=leeway,
+        tenant_claim=os.getenv("OIDC_TENANT_CLAIM", "").strip(),
+        default_tenant=os.getenv("DEFAULT_TENANT", "default").strip() or "default",
     )
 
 

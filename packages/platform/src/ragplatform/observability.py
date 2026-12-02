@@ -234,6 +234,11 @@ class Metrics:
         self.ingested_chunks = Counter(
             "rag_ingested_chunks_total", "Chunks written to the vector store", registry=registry,
         )
+        # --- platform ---
+        self.audit_write_failures = Counter(
+            "audit_write_failures_total", "Audit events that could not be stored",
+            registry=registry,
+        )
 
 
 METRICS = Metrics()
