@@ -1,10 +1,10 @@
-"""Request-level protections for the HTTP API: rate limiting and body limits.
+"""Request-level protections for the HTTP API: rate limiting, body limits, early auth.
 
-Authentication and roles live in ``rag.auth``.
+Token validation and roles live in ``ragplatform.identity``.
 
 `RateLimiter` keeps its state in memory, so its limits apply per worker process.
 `RedisRateLimiter` keeps the same token buckets in Redis/Valkey, so every replica
-draws from one budget per caller; `build_rate_limiter` picks it when REDIS_URL is set.
+draws from one budget per user; `build_rate_limiter` picks it when REDIS_URL is set.
 """
 
 from __future__ import annotations
@@ -14,12 +14,16 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
+from ragplatform.identity import AuthError
+
 logger = logging.getLogger(__name__)
+
 
 @dataclass
 class _Bucket:
@@ -144,23 +148,32 @@ class RedisRateLimiter:
             now = time.monotonic()
             if now - self._last_warning > 60:
                 self._last_warning = now
-                logger.warning("Shared rate limiter unavailable (%s); using per-replica limits", exc)
+                logger.warning(
+                    "Shared rate limiter unavailable (%s); using per-replica limits", exc
+                )
             return self._fallback.acquire(key)
 
     def ping(self) -> bool:
         return bool(self._client.ping())
 
 
-def build_rate_limiter(per_minute: int, redis_url: str | None):
-    """`RedisRateLimiter` when REDIS_URL is set, else the in-process `RateLimiter`."""
+def build_rate_limiter(
+    per_minute: int, redis_url: str | None, *, prefix: str = "ratelimit:", client=None
+):
+    """`RedisRateLimiter` when REDIS_URL is set, else the in-process `RateLimiter`.
+
+    Pass ``client`` to share an existing Redis connection pool; ``prefix`` namespaces
+    the keys so several products can share one Valkey.
+    """
     if not redis_url:
         return RateLimiter(per_minute)
-    import redis
+    if client is None:
+        import redis
 
-    client = redis.Redis.from_url(
-        redis_url, socket_timeout=0.5, socket_connect_timeout=0.5, health_check_interval=30
-    )
-    return RedisRateLimiter(per_minute, client)
+        client = redis.Redis.from_url(
+            redis_url, socket_timeout=0.5, socket_connect_timeout=0.5, health_check_interval=30
+        )
+    return RedisRateLimiter(per_minute, client, prefix=prefix)
 
 
 def retry_after_header(seconds: float) -> str:
@@ -171,24 +184,27 @@ class _BodyTooLarge(HTTPException):
     # An HTTPException so FastAPI's body parser re-raises it (rather than wrapping it
     # in a 400) and the app's exception middleware renders it as a 413.
     def __init__(self, max_bytes: int):
-        super().__init__(413, f"Request body exceeds the {max_bytes}-byte limit")
+        super().__init__(413, _too_large(max_bytes))
 
 
 class BodySizeLimitMiddleware:
-    """Rejects HTTP requests whose body exceeds `max_bytes` with 413.
+    """Rejects HTTP requests whose body exceeds the limit with 413.
 
     Checks Content-Length up front, and also counts streamed bytes so chunked
-    requests without a Content-Length cannot bypass the limit.
+    requests without a Content-Length cannot bypass the limit. ``path_limits``
+    maps exact paths to their own limit (e.g. a larger one for file uploads).
     """
 
-    def __init__(self, app, max_bytes: int):
+    def __init__(self, app, max_bytes: int, path_limits: dict[str, int] | None = None):
         self.app = app
-        self.max_bytes = max_bytes
+        self.default_max_bytes = max_bytes
+        self.path_limits = path_limits or {}
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        max_bytes = self.path_limits.get(scope.get("path", ""), self.default_max_bytes)
 
         for name, value in scope.get("headers", []):
             if name == b"content-length":
@@ -197,8 +213,8 @@ class BodySizeLimitMiddleware:
                 except ValueError:
                     await _send_json(send, 400, "Invalid Content-Length header")
                     return
-                if declared > self.max_bytes:
-                    await _send_json(send, 413, self._message())
+                if declared > max_bytes:
+                    await _send_json(send, 413, _too_large(max_bytes))
                     return
 
         received = 0
@@ -209,8 +225,8 @@ class BodySizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
-                    raise _BodyTooLarge(self.max_bytes)
+                if received > max_bytes:
+                    raise _BodyTooLarge(max_bytes)
             return message
 
         async def tracking_send(message):
@@ -223,10 +239,11 @@ class BodySizeLimitMiddleware:
             await self.app(scope, limited_receive, tracking_send)
         except _BodyTooLarge:
             if not response_started:
-                await _send_json(send, 413, self._message())
+                await _send_json(send, 413, _too_large(max_bytes))
 
-    def _message(self) -> str:
-        return f"Request body exceeds the {self.max_bytes}-byte limit"
+
+def _too_large(max_bytes: int) -> str:
+    return f"Request body exceeds the {max_bytes}-byte limit"
 
 
 async def _send_json(send, status: int, detail: str) -> None:
@@ -242,3 +259,53 @@ async def _send_json(send, status: int, detail: str) -> None:
         }
     )
     await send({"type": "http.response.body", "body": body})
+
+
+class EarlyAuthMiddleware:
+    """Rejects requests to ``paths`` without a valid bearer token before the body is read.
+
+    FastAPI parses request bodies before running dependencies, so without this an
+    unauthenticated client could make the server receive and spool a full-size
+    multipart upload before getting its 401. The endpoint dependency still does
+    the authoritative check (roles and rate limiting).
+    """
+
+    def __init__(self, app, get_authenticator: Callable, paths: Iterable[str]):
+        self.app = app
+        # A callable, so tests (and config reloads) can swap the authenticator.
+        self.get_authenticator = get_authenticator
+        self.paths = frozenset(paths)
+
+    async def __call__(self, scope, receive, send):
+        authenticator = self.get_authenticator()
+        if (
+            scope["type"] == "http"
+            and authenticator is not None
+            and scope.get("method") != "OPTIONS"  # CORS preflights carry no token
+            and scope.get("path") in self.paths
+        ):
+            token = _bearer_token(scope)
+            try:
+                # Key lookups may hit the identity provider; keep them off the loop.
+                await run_in_threadpool(authenticator.authenticate, token)
+            except AuthError as e:
+                body = json.dumps({"detail": e.detail}).encode()
+                headers = [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ]
+                headers += [(k.lower().encode(), v.encode()) for k, v in e.headers.items()]
+                await send({"type": "http.response.start", "status": e.status, "headers": headers})
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self.app(scope, receive, send)
+
+
+def _bearer_token(scope) -> str | None:
+    for name, value in scope.get("headers", []):
+        if name == b"authorization":
+            scheme, _, credentials = value.decode("latin-1").partition(" ")
+            if scheme.lower() == "bearer" and credentials.strip():
+                return credentials.strip()
+            return None
+    return None

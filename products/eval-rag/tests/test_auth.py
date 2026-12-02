@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from rag.auth import (
+from ragplatform.identity import (
     ANONYMOUS,
     ROLE_ADMIN,
     ROLE_USER,

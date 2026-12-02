@@ -1,6 +1,8 @@
 services:
   api:
-    build: .
+    build:
+      context: ../..
+      dockerfile: products/doc-chat/Dockerfile
     image: docchat:latest
     container_name: docchat-api
     ports:

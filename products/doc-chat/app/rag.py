@@ -8,11 +8,11 @@ from typing import Any
 import numpy as np
 from groq import Groq
 from opentelemetry import trace
+from ragplatform.observability import METRICS, record_llm_usage
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.config import settings
 from app.models import ChatResponse, Citation
-from app.observability import METRICS, record_llm_usage
 
 SYSTEM_PROMPT = (
     "You are DocChat, a precise document assistant. "

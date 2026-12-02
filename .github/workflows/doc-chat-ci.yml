@@ -92,7 +92,8 @@ jobs:
       - name: Build image
         uses: docker/build-push-action@v6
         with:
-          context: products/doc-chat
+          context: .
+          file: products/doc-chat/Dockerfile
           load: true
           tags: docchat:ci
           cache-from: type=gha

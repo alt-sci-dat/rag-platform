@@ -6,7 +6,7 @@ from typing import Any, Protocol
 
 from opentelemetry import trace
 
-from rag.observability import METRICS, record_llm_usage
+from ragplatform.observability import METRICS, record_llm_usage
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)

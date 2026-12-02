@@ -164,7 +164,7 @@ load-test results are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and
 ### Docker
 
 ```bash
-docker build -t eval-rag-agent .
+docker build -t eval-rag-agent -f products/eval-rag/Dockerfile ../..   # context = repository root
 docker run -p 8000:8000 -e OIDC_ISSUER=https://idp.example.com -e OIDC_AUDIENCE=api://rag \
   -e GEMINI_API_KEY=... eval-rag-agent
 ```
@@ -209,7 +209,7 @@ weekly grouped upgrade PRs for Python packages and GitHub Actions.
 
 ## Observability
 
-The API (`rag.api`) is instrumented by `src/rag/observability.py`:
+The API (`rag.api`) is instrumented by the shared `ragplatform.observability` module (`packages/platform`):
 
 - **Structured logs.** One JSON object per line on stdout with `request_id`, and
   `trace_id`/`span_id` when tracing is on. Each request ends with a `request completed`
@@ -395,7 +395,7 @@ confidently lying). The threshold is configurable via the
 │   ├── graph.py        # LangGraph state machine (retrieve → generate → grade)
 │   ├── guardrail.py    # Groundedness scoring + apply()
 │   ├── evaluate.py     # Test-set schema, behaviour checks, RAGAS, gates
-│   ├── security.py     # API-key auth, rate limiter, body-size middleware
+│   ├── auth.py         # dev-token CLI; auth, rate limits, body limits and observability live in packages/platform (ragplatform)
 │   └── api.py          # FastAPI app with /health and /query
 ├── docs/corpus/        # Markdown knowledge base (billing, auth, deployment)
 ├── eval/testset.json   # 66 answerable / unanswerable / adversarial questions

@@ -43,12 +43,18 @@ from prometheus_client import (
     generate_latest,
 )
 
-SERVICE_NAME = "docchat"
+SERVICE_NAME = "rag-platform"  # products call set_service_name() at import
 REQUEST_ID_HEADER = "x-request-id"
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
-logger = logging.getLogger("app.access")
-tracer = trace.get_tracer("app")
+logger = logging.getLogger("ragplatform.access")
+tracer = trace.get_tracer("ragplatform")
+
+
+def set_service_name(name: str) -> None:
+    """Name used in log records and as the default OpenTelemetry service.name."""
+    global SERVICE_NAME
+    SERVICE_NAME = name
 
 # --------------------------------------------------------------------------- context
 
@@ -114,7 +120,7 @@ def configure_logging(level: str | None = None, fmt: str | None = None) -> None:
     level = (level or os.getenv("LOG_LEVEL") or "INFO").upper()
     fmt = (fmt or os.getenv("LOG_FORMAT") or "json").lower()
     handler = logging.StreamHandler(sys.stdout)
-    handler.set_name("docchat-observability")
+    handler.set_name("ragplatform-observability")
     if fmt == "json":
         handler.setFormatter(JsonFormatter())
     else:
@@ -123,7 +129,7 @@ def configure_logging(level: str | None = None, fmt: str | None = None) -> None:
             logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s")
         )
     root = logging.getLogger()
-    root.handlers = [h for h in root.handlers if h.get_name() != "docchat-observability"]
+    root.handlers = [h for h in root.handlers if h.get_name() != "ragplatform-observability"]
     root.addHandler(handler)
     root.setLevel(level)
     # uvicorn's own access log duplicates ours without the request ID.
@@ -202,6 +208,17 @@ class Metrics:
             "llm_fallbacks_total", "Primary LLM failures that fell back to the secondary",
             registry=registry,
         )
+        # --- answer pipeline (Eval RAG today; both products from Phase 6) ---
+        self.groundedness = Histogram(
+            "rag_groundedness_score", "Groundedness score assigned by the guardrail",
+            buckets=(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0),
+            registry=registry,
+        )
+        self.refusals = Counter(
+            "rag_refusals_total", "Answers replaced by the not-confident message",
+            registry=registry,
+        )
+        # --- chat (Doc-Chat today) ---
         self.cache_lookups = Counter(
             "rag_cache_lookups_total", "Answer cache lookups", ["result"],
             registry=registry,
@@ -267,7 +284,7 @@ def configure_tracing(service_name: str | None = None) -> None:
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
     ):
         try:
-            from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import (  # type: ignore[import-not-found,unused-ignore]
                 OTLPSpanExporter,
             )
         except ImportError:
@@ -372,15 +389,20 @@ class RequestContextMiddleware:
 
 
 def install_observability(app: Any, *, metrics_path: str = "/metrics") -> None:
-    """Wire logging, tracing, the request middleware and a /metrics route into a FastAPI app."""
-    from fastapi import Response
+    """Wire logging, tracing, the request middleware and a /metrics route into an app.
+
+    Works with FastAPI and plain Starlette applications.
+    """
+    from starlette.requests import Request
+    from starlette.responses import Response
 
     configure_logging()
     configure_tracing()
     app.add_middleware(RequestContextMiddleware, skip_paths=(metrics_path,))
     if os.getenv("METRICS_ENABLED", "true").lower() in {"1", "true", "yes"}:
 
-        @app.get(metrics_path, include_in_schema=False)
-        def metrics() -> Response:
+        async def metrics(request: Request) -> Response:
             body, content_type = metrics_response_body()
             return Response(content=body, media_type=content_type)
+
+        app.add_route(metrics_path, metrics, methods=["GET"], include_in_schema=False)

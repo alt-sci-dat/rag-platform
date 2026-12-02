@@ -1,0 +1,40 @@
+name: "Platform: CI"
+
+# The shared package's own lint, type-check and tests. Every product workflow also
+# runs when packages/** changes, so a platform change is tested by both products too.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/**"
+      - ".github/workflows/platform-ci.yml"
+  pull_request:
+    paths:
+      - "packages/**"
+      - ".github/workflows/platform-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: packages/platform
+
+jobs:
+  test:
+    name: Lint, type-check and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev,redis,otlp]"
+      - run: ruff check .
+      - run: mypy
+      - run: pytest --cov --cov-report=term

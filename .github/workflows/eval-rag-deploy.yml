@@ -82,7 +82,8 @@ jobs:
       - name: Build image
         uses: docker/build-push-action@v7
         with:
-          context: products/eval-rag
+          context: .
+          file: products/eval-rag/Dockerfile
           load: true
           tags: eval-rag-agent:latest
           # Read the cache only: build.yml exports it, and exporting the multi-GB
@@ -218,7 +219,8 @@ jobs:
       - name: Build image
         uses: docker/build-push-action@v7
         with:
-          context: products/eval-rag
+          context: .
+          file: products/eval-rag/Dockerfile
           load: true
           tags: eval-rag-agent:ci
           cache-from: type=gha

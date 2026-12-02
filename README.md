@@ -6,19 +6,24 @@ One repository for the enterprise RAG products and the platform they share.
 | --- | --- |
 | `products/eval-rag/` | **Eval RAG Agent**: governed knowledge-base Q&A with a groundedness guardrail and an evaluation gate in CI. Formerly `alt-sci-dat/Eval_RAG_Agent`. |
 | `products/doc-chat/` | **Doc-Chat**: private document workspace; upload files and chat with them, with citations and history. Formerly `alt-sci-dat/Doc-Chat`. |
-| `packages/platform/` | *(Phase 1)* Shared modules: config, observability, HTTP security, identity, then tenancy, audit, LLM gateway, retrieval, ingestion, answer pipeline, evaluation and admin. |
+| `packages/platform/` | `ragplatform`, the shared modules: `identity` (OIDC/JWT sign-in, roles), `http` (rate and body limits, early auth), `observability` (logs, request ids, metrics, traces). Tenancy, audit, LLM gateway, retrieval, ingestion, answer pipeline, evaluation and admin follow in later phases. |
 | `.github/workflows/` | CI per product. Each workflow is prefixed with its product and runs only when that product, the shared platform, or the workflow itself changes. |
 
 Both products were imported with their full git history (`git log -- products/doc-chat`), so blame and history still work.
 
 ## Working on a product
 
-Each product is still self-contained in its folder and keeps its own README, Dockerfile, deployment files and tests:
+Each product keeps its own README, Dockerfile, deployment files and tests, and installs `packages/platform` as an editable dependency. Docker images build from the repository root so they can include the platform:
 
 ```bash
 cd products/eval-rag && uv sync --extra dev && uv run pytest
 cd products/doc-chat && pip install -r requirements-dev.txt && pytest
+cd packages/platform && pip install -e '.[dev,redis]' && pytest
+
+docker build -f products/eval-rag/Dockerfile .   # from the repository root
 ```
+
+A change under `packages/` runs the platform's own CI and both products' CI.
 
 ## Architecture
 

@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-from rag.auth import ROLE_ADMIN, ROLE_USER, AuthConfigError, Authenticator, AuthError, Principal
-from rag.observability import install_observability
-from rag.security import BodySizeLimitMiddleware, build_rate_limiter, retry_after_header
+from ragplatform.identity import ROLE_ADMIN, ROLE_USER, AuthConfigError, Authenticator, AuthError, Principal
+from ragplatform.observability import install_observability
+from ragplatform.http import BodySizeLimitMiddleware, build_rate_limiter, retry_after_header
 
 logger = logging.getLogger(__name__)
 

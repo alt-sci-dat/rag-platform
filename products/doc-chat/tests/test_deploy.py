@@ -12,13 +12,13 @@ from pathlib import Path
 
 import chromadb
 import pytest
+from ragplatform.http import RateLimiter, RedisRateLimiter, build_rate_limiter
 
 import app.engine as engine
 import app.main as main
 from app.config import settings
 from app.models import ChatResponse, Citation
 from app.rag import FAKE_ANSWER, LRUCache, RAGEngine
-from app.security import RateLimiter, RedisRateLimiter, build_rate_limiter
 from app.state import MemoryHistory, RedisAnswerCache, RedisHistory, build_state
 
 ROOT = Path(__file__).resolve().parent.parent

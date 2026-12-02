@@ -1,6 +1,7 @@
 """Bearer-token helpers for tests (dev auth mode is configured in conftest)."""
 
-from app.auth import mint_dev_token
+from ragplatform.identity import mint_dev_token
+
 from app.config import settings
 
 

@@ -12,5 +12,6 @@ echo "📦 Installing dependencies..."
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --quiet -r requirements.txt
+pip install --quiet --no-deps -e ../../packages/platform
 
 echo "✅ Done. Run:  source .venv/bin/activate && uvicorn app.main:app --reload"

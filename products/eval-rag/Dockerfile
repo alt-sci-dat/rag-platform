@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Production image for the FastAPI service (rag.api:app).
+# Build from the repository root: docker build -f products/eval-rag/Dockerfile .
 # Dependencies come from uv.lock (--frozen), so the image matches CI exactly.
 # The embedding model and the Chroma index are baked in at build time, so the
 # container starts without network access to Hugging Face.
@@ -13,47 +14,50 @@ COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0 \
-    HF_HOME=/app/.cache/huggingface \
+    HF_HOME=/srv/app/.cache/huggingface \
     ANONYMIZED_TELEMETRY=False
-WORKDIR /app
+WORKDIR /srv/app
 
-# 1) Third-party dependencies only (cached until pyproject/uv.lock change).
-COPY pyproject.toml uv.lock ./
+# 1) Shared platform package and third-party dependencies. uv.lock records the
+#    platform as ../../packages/platform, which resolves to /packages/platform.
+COPY packages/platform /packages/platform
+COPY products/eval-rag/pyproject.toml products/eval-rag/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project
 
 # 2) The project itself.
-COPY src ./src
+COPY products/eval-rag/src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen
 
 # 3) Download the embedding model and build the index into the image.
-COPY scripts ./scripts
-COPY docs/corpus ./docs/corpus
-RUN CHROMA_DIR=/app/chroma_db .venv/bin/python scripts/build_index.py
+COPY products/eval-rag/scripts ./scripts
+COPY products/eval-rag/docs/corpus ./docs/corpus
+RUN CHROMA_DIR=/srv/app/chroma_db .venv/bin/python scripts/build_index.py
 
 
 FROM ${PYTHON_IMAGE} AS runtime
 RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
-WORKDIR /app
-COPY --from=builder --chown=app:app /app/.venv /app/.venv
-COPY --from=builder --chown=app:app /app/src /app/src
-COPY --from=builder --chown=app:app /app/.cache /app/.cache
-COPY --from=builder --chown=app:app /app/chroma_db /app/chroma_db
+    && useradd --system --uid 10001 --gid app --home-dir /srv/app --no-create-home app
+WORKDIR /srv/app
+COPY --from=builder --chown=app:app /srv/app/.venv /srv/app/.venv
+COPY --from=builder --chown=app:app /packages/platform /packages/platform
+COPY --from=builder --chown=app:app /srv/app/src /srv/app/src
+COPY --from=builder --chown=app:app /srv/app/.cache /srv/app/.cache
+COPY --from=builder --chown=app:app /srv/app/chroma_db /srv/app/chroma_db
 # Index seeding (build_index.py, run against a shared Chroma server) and backups
 # (chroma_backup.py) run from this same image as one-shot jobs.
-COPY --from=builder --chown=app:app /app/scripts /app/scripts
-COPY --from=builder --chown=app:app /app/docs/corpus /app/docs/corpus
+COPY --from=builder --chown=app:app /srv/app/scripts /srv/app/scripts
+COPY --from=builder --chown=app:app /srv/app/docs/corpus /srv/app/docs/corpus
 
-ENV PATH=/app/.venv/bin:$PATH \
+ENV PATH=/srv/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HF_HOME=/app/.cache/huggingface \
+    HF_HOME=/srv/app/.cache/huggingface \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \
     ANONYMIZED_TELEMETRY=False \
-    CHROMA_DIR=/app/chroma_db \
+    CHROMA_DIR=/srv/app/chroma_db \
     PORT=8000
 
 USER app

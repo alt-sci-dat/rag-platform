@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
-from rag.auth import AuthConfig
+from ragplatform.identity import AuthConfig
 
 load_dotenv()
 

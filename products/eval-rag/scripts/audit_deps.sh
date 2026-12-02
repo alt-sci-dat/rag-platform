@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-uv export --frozen --no-hashes --all-extras --no-emit-project \
+uv export --frozen --no-hashes --all-extras --no-emit-project --no-emit-package ragplatform \
   --format requirements-txt -o "$tmp/requirements.txt" >/dev/null
 
 ignore_args=()
