@@ -50,3 +50,23 @@ jobs:
       - run: ruff check .
       - run: mypy
       - run: pytest --cov --cov-report=term
+
+  live-ollama:
+    name: Gateway against a real Ollama model
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLATFORM_TEST_OLLAMA_URL: http://localhost:11434
+      PLATFORM_TEST_OLLAMA_MODEL: qwen2.5:0.5b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - name: Start Ollama with a small open model
+        run: |
+          docker run -d --name ollama -p 11434:11434 ollama/ollama
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/version && break; sleep 2; done
+          docker exec ollama ollama pull "$PLATFORM_TEST_OLLAMA_MODEL"
+      - run: pytest -v tests/test_llm_live.py
