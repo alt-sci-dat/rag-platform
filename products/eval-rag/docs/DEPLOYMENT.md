@@ -118,7 +118,17 @@ On k3s, change `ingressClassName` to `traefik`.
 
 ## Backups and restore
 
-The only state worth backing up is the Chroma data. (Valkey holds rate-limit
+The compose stack keeps the index in Postgres with pgvector (`VECTOR_BACKEND=pgvector`,
+the compose default). Back up the database:
+
+| Postgres (compose) | |
+|---|---|
+| Scheduled backup | cron: `15 2 * * * cd /srv/eval-rag-agent && deploy/backup.sh` (keeps the newest 14; `KEEP=` to change) |
+| Backup now | `deploy/backup.sh`: `pg_dump` custom format to `backups/pg-<time>.dump`, checked with `pg_restore --list` before it counts |
+| Restore | `deploy/restore.sh backups/pg-<time>.dump`: replaces every table in the dump in one transaction; replicas are not ready while the chunks table is missing and recover on their next probe |
+
+With Chroma (the Kubernetes manifests today, or compose with `--profile chroma`)
+the only state worth backing up is the Chroma data. (Valkey holds rate-limit
 buckets, which are safe to lose. For this service the corpus in `docs/corpus` is
 also in git, so the index can always be rebuilt with `build_index.py`; backups
 matter once you add documents that are not in the repo, and they make recovery
@@ -138,8 +148,9 @@ take seconds instead of a re-embed.)
 * **Keep a copy off the machine or cluster.** A backup on the same disk does not
   survive losing that disk. Free options: `rclone` to a free-tier object store,
   or simply `rsync`/`scp` to another machine you own.
-* CI runs the full drill on every change to the deployment: back up, delete the
-  collection, see `/ready` turn 503, restore, see it turn 200 and answer again.
+* CI runs the full drill on every change to the deployment: back up Postgres,
+  drop the chunks table, see `/ready` turn 503, restore, see it turn 200 and
+  answer again.
 
 ## Capacity and scaling
 

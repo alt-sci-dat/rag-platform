@@ -593,8 +593,13 @@ class PgVectorStore:
             return int(conn.execute(stmt, params).rowcount or 0)
 
     def ping(self) -> None:
+        """Readiness: Postgres answers and the chunks table is there. A dropped or
+        not-yet-restored table fails the check rather than being re-created empty."""
+        from sqlalchemy import text
+
         self.ensure_schema()
-        self.db.ping()
+        with self.db.engine.connect() as conn:
+            conn.execute(text("SELECT 1 FROM rag_chunks LIMIT 1")).all()
 
 
 # --- moving data between stores -------------------------------------------------------

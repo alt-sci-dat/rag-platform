@@ -1,20 +1,27 @@
 # Production stack on one host: N API replicas (and the Streamlit UI) behind nginx,
-# sharing one Chroma server (documents) and one Valkey (rate limits, conversation
-# history, answer cache). All free and open source. See docs/DEPLOYMENT.md.
+# sharing one Postgres with pgvector (documents, tenants, audit log) and one Valkey
+# (rate limits, conversation history, answer cache). All free and open source.
+# See docs/DEPLOYMENT.md.
 #
-#   cp .env.example .env            # set OIDC_ISSUER, OIDC_AUDIENCE and GROQ_API_KEY
+#   cp .env.example .env            # set OIDC_ISSUER, OIDC_AUDIENCE, GROQ_API_KEY and
+#                                   # POSTGRES_PASSWORD (openssl rand -hex 24)
 #   docker compose -f docker-compose.prod.yml up -d --build --wait
 #   curl -fsS localhost:8080/ready
 #
 # Scale: API_REPLICAS=4 docker compose -f docker-compose.prod.yml up -d --wait
 # UI:    docker compose -f docker-compose.prod.yml --profile ui up -d   (port 8501)
 # Backup: deploy/backup.sh      Restore: deploy/restore.sh <file>
+# Existing Chroma installs: --profile chroma keeps the Chroma server running, and
+# VECTOR_BACKEND=chroma in .env keeps using it until you migrate
+# (scripts/migrate_to_pgvector.py, docs/DEPLOYMENT.md).
 name: docchat
 
 x-app: &app
   image: ${IMAGE:-docchat:latest}
   env_file: .env
   environment: &app-env
+    VECTOR_BACKEND: ${VECTOR_BACKEND:-pgvector}
+    DATABASE_URL: postgresql+psycopg://docchat:${POSTGRES_PASSWORD}@postgres:5432/docchat
     CHROMA_HOST: chroma
     CHROMA_PORT: "8000"
     REDIS_URL: redis://valkey:6379/0
@@ -25,8 +32,30 @@ x-app: &app
   networks: [backend]
 
 services:
+  postgres:
+    # Documents (pgvector), tenants and the audit log. deploy/backup.sh dumps it.
+    # One instance per host here; for automatic failover run Postgres with
+    # replicas (Kubernetes: CloudNativePG, see docs/DEPLOYMENT.md).
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: docchat
+      POSTGRES_DB: docchat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docchat -d docchat"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+    networks: [backend]
+
   chroma:
+    # Only for VECTOR_BACKEND=chroma and for migrating: --profile chroma.
     image: chromadb/chroma:1.5.9  # keep in step with chromadb in requirements.txt
+    profiles: [chroma]
     user: "1000:1000"
     read_only: true
     tmpfs: [/tmp]
@@ -46,6 +75,7 @@ services:
   chroma-init:
     # Named volumes start root-owned; hand the data dir to Chroma's non-root user once.
     image: busybox:1.37
+    profiles: [chroma]
     command: ["chown", "-R", "1000:1000", "/data"]
     volumes:
       - chroma-data:/data
@@ -77,7 +107,7 @@ services:
       # Only nginx can reach the API, so trust its X-Forwarded-For.
       FORWARDED_ALLOW_IPS: "*"
     depends_on:
-      chroma: {condition: service_healthy}
+      postgres: {condition: service_healthy}
       valkey: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4)"]
@@ -94,7 +124,7 @@ services:
 
   ui:
     # Sign-in-gated API client (ui/streamlit_app.py): it reaches the API only
-    # through nginx with the user's token, and has no route to Chroma or Valkey.
+    # through nginx with the user's token, and has no route to the data stores.
     image: ${IMAGE:-docchat:latest}
     profiles: [ui]
     command: ["streamlit", "run", "app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
@@ -133,6 +163,7 @@ services:
     restart: "no"
 
 volumes:
+  postgres-data:
   chroma-data:
   valkey-data:
 
