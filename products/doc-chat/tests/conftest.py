@@ -1,7 +1,8 @@
 """Shared fixtures.
 
-Tests run against the real FastAPI app, a real on-disk ChromaDB in a temp dir,
-and the offline hash embedder. Only the Groq call is stubbed. Auth runs in dev
+Tests run against the real FastAPI app, a real on-disk ChromaDB in a temp dir
+(or Postgres + pgvector when VECTOR_BACKEND=pgvector and VECTOR_DATABASE_URL are
+set, as in CI), and the offline hash embedder. Only the Groq call is stubbed. Auth runs in dev
 mode with real signed tokens.
 """
 
@@ -63,9 +64,20 @@ def client(llm_calls):
     with TestClient(app, headers=token_headers("alice")) as c:
         yield c
         # Each test starts from an empty store.
+        _empty_store()
+
+
+def _empty_store() -> None:
+    if engine.collection is not None:  # Chroma
         ids = engine.collection.get(include=[])["ids"]
         if ids:
             engine.collection.delete(ids=ids)
+    elif engine.store is not None and engine.rag_engine is not None:  # pgvector
+        from sqlalchemy import text
+
+        with engine.store.db.engine.begin() as conn:  # type: ignore[attr-defined]
+            conn.execute(text("DELETE FROM rag_chunks WHERE collection = :c"),
+                         {"c": engine.rag_engine.collection})
 
 
 @pytest.fixture

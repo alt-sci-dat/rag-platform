@@ -1,10 +1,9 @@
 import time
-from typing import Any
 
 import fitz
 import tiktoken
-from chromadb.api.types import Metadata
 from ragplatform.identity import DEFAULT_TENANT
+from ragplatform.retrieval import Metadata, VectorStore
 
 from app.config import settings
 
@@ -124,13 +123,14 @@ def chunk_page(
 def ingest_pdf(
     path: str,
     filename: str,
-    collection: Any,  # a chromadb Collection or engine.SelfHealingCollection
+    store: VectorStore,
+    collection: str,
     embedder,
     owner_id: str,
     owner_label: str = "",
     tenant_id: str = DEFAULT_TENANT,
 ) -> dict:
-    """Full pipeline: extract → chunk → embed → upsert to ChromaDB.
+    """Full pipeline: extract → chunk → embed → upsert to the vector store.
 
     Every chunk is tagged with ``owner`` (the authenticated user's opaque id), which
     retrieval always filters on, ``owner_label`` (a display name for admins) and
@@ -166,8 +166,8 @@ def ingest_pdf(
     embeddings = embedder.encode(texts, show_progress_bar=False).tolist()
 
     # Re-uploading a file replaces its previous chunks instead of leaving stale ones behind.
-    collection.delete(where={"$and": [{"owner": owner_id}, {"filename": filename}]})
-    collection.upsert(ids=ids, embeddings=embeddings, documents=texts, metadatas=metadatas)
+    store.delete(tenant_id, collection, {"owner": owner_id, "filename": filename})
+    store.upsert(tenant_id, collection, ids, texts, embeddings, metadatas)
 
     elapsed = time.perf_counter() - start
     return {

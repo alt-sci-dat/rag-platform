@@ -215,7 +215,7 @@ def test_upload_allows_larger_body_than_json(client, pdf_bytes):
 def test_chat_timeout_returns_504(monkeypatch, client):
     monkeypatch.setattr(settings, "request_timeout_s", 0.05)
 
-    def slow_answer(self, question, owner_id):
+    def slow_answer(self, question, owner_id, tenant_id="default"):
         time.sleep(0.5)
 
     monkeypatch.setattr(RAGEngine, "answer", slow_answer)

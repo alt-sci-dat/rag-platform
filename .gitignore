@@ -7,3 +7,6 @@ __pycache__/
 .ruff_cache/
 .coverage
 coverage.xml
+
+# Redis/Valkey snapshots written by local test servers
+*.rdb

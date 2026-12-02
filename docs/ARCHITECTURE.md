@@ -36,7 +36,7 @@ The full design is kept as a living document: <https://claude.ai/artifact/CVKFb1
 | 1 | Platform core: config, observability, http security, identity extracted from the duplicated code |
 | 2 | db, tenancy, audit |
 | 3 | LLM gateway shared by both products (`ragplatform.llm`: provider chain, retries, circuit breakers, Groq/Ollama/vLLM over HTTP, LangChain adapter for Gemini). Per-tenant concurrency limits arrive with quotas in Phase 7 |
-| 4 | Retrieval interface, pgvector backend with failover |
+| 4 | Retrieval interface (`ragplatform.retrieval`: tenant-scoped vector store, pgvector and Chroma backends, Chroma-to-pgvector copy). 4b: Postgres + pgvector in compose and Kubernetes with failover and backups |
 | 5 | Ingestion worker |
 | 6 | Shared answer pipeline (citations + guardrail in both) |
 | 7 | Browser sign-in, service accounts, admin API and page, quotas |

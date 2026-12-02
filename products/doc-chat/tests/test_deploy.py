@@ -13,6 +13,7 @@ from pathlib import Path
 import chromadb
 import pytest
 from ragplatform.http import RateLimiter, RedisRateLimiter, build_rate_limiter
+from ragplatform.retrieval import ChromaVectorStore
 
 import app.engine as engine
 import app.main as main
@@ -76,6 +77,8 @@ def test_ready_treats_redis_outage_as_degraded(client, monkeypatch):
 
 
 def test_engine_recovers_after_collection_is_recreated(client, pdf_bytes):
+    if engine.collection is None:
+        pytest.skip("Chroma behaviour: VECTOR_BACKEND is not chroma")
     name = engine.collection.name
     engine.chroma_client.delete_collection(name)
     with pytest.raises(Exception):  # noqa: B017 - chromadb's not-found type varies by version
@@ -124,7 +127,7 @@ def test_retrieve_falls_back_to_exact_search_when_ann_comes_back_short(tmp_path,
             documents=texts, metadatas=[{"owner": "s"}] * 5)
     col.add(ids=["other"], embeddings=emb.encode(["the repo rate is 6.5 percent"]).tolist(),
             documents=["the repo rate is 6.5 percent"], metadatas=[{"owner": "x"}])
-    rag = RAGEngine(collection=_ShortANN(col), embedder=emb)
+    rag = RAGEngine(ChromaVectorStore({"exact-test": _ShortANN(col)}), emb, "exact-test")
     chunks = rag.retrieve("what is the repo rate", "s")
     assert len(chunks) == 3
     assert {c["id"] for c in chunks} <= {f"c{i}" for i in range(5)}  # never another user
@@ -140,8 +143,15 @@ def test_retrieve_with_fewer_chunks_than_k_does_not_fall_back(tmp_path, monkeypa
     col = chromadb.PersistentClient(path=str(tmp_path)).create_collection("small-test")
     col.add(ids=["a"], embeddings=emb.encode(["only chunk"]).tolist(), documents=["only chunk"],
             metadatas=[{"owner": "s"}])
-    rag = RAGEngine(collection=col, embedder=emb)
-    monkeypatch.setattr(rag, "_exact_search", lambda *a: pytest.fail("unexpected fallback"))
+    store = ChromaVectorStore({"small-test": col})
+    rag = RAGEngine(store, emb, "small-test")
+    real_search = store.search
+
+    def search(*args, exact=False, **kwargs):
+        assert not exact, "unexpected fallback"
+        return real_search(*args, **kwargs)
+
+    monkeypatch.setattr(store, "search", search)
     assert [c["id"] for c in rag.retrieve("chunk", "s")] == ["a"]
 
 
@@ -150,7 +160,7 @@ def test_retrieve_with_fewer_chunks_than_k_does_not_fall_back(tmp_path, monkeypa
 
 def test_fake_llm_provider_answers_without_network(monkeypatch):
     monkeypatch.setattr(settings, "llm_provider", "fake")
-    rag = RAGEngine(collection=None, embedder=None)
+    rag = RAGEngine(None, None)
     assert rag._call_llm([{"role": "user", "content": "hi"}]) == FAKE_ANSWER
 
 
@@ -311,3 +321,35 @@ def test_ready_check_does_not_use_the_shared_threadpool(client, monkeypatch):
     monkeypatch.setattr(engine, "check_vector_store", lambda: seen.append(threading.current_thread().name))
     assert client.get("/ready").status_code == 200
     assert seen and seen[0].startswith("ready")
+
+
+# --- moving to pgvector -----------------------------------------------------------------
+
+
+def test_migrate_to_pgvector_copies_chunks_and_tenants(monkeypatch, tmp_path, capsys):
+    url = os.getenv("VECTOR_DATABASE_URL") or os.getenv("DOCCHAT_TEST_PGVECTOR_URL")
+    if not url or not url.startswith("postgresql"):
+        pytest.skip("needs a Postgres with pgvector (VECTOR_DATABASE_URL)")
+    from ragplatform.db import Database
+    from ragplatform.retrieval import PgVectorStore
+
+    spec = importlib.util.spec_from_file_location(
+        "migrate_to_pgvector", ROOT / "scripts" / "migrate_to_pgvector.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    client = chromadb.PersistentClient(path=str(tmp_path))
+    name = f"migrate-{uuid.uuid4().hex[:8]}"
+    col = client.create_collection(name, metadata={"hnsw:space": "cosine"})
+    col.add(ids=["old", "new"], embeddings=[[1.0, 0.0], [0.0, 1.0]],
+            documents=["legacy chunk", "acme chunk"],
+            metadatas=[{"owner": "u1", "filename": "a.pdf"},
+                       {"owner": "u2", "filename": "b.pdf", "tenant": "acme"}])
+    monkeypatch.setattr(mod, "make_chroma_client", lambda: client)
+    assert mod.main(["--database-url", url, "--collection", name]) == 0
+    out = capsys.readouterr().out
+    assert "tenant acme: 1" in out and "tenant default: 1" in out
+    pg = PgVectorStore(Database(url))
+    assert [h.id for h in pg.search("acme", name, [0.0, 1.0], 5)] == ["new"]
+    assert [h.id for h in pg.search("default", name, [0.0, 1.0], 5)] == ["old"]

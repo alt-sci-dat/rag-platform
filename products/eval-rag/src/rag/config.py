@@ -60,6 +60,10 @@ class Settings:
     # --- Production deployment (see docs/DEPLOYMENT.md) ---
     # When CHROMA_HOST is set, the vector store is a shared Chroma server instead of
     # the embedded on-disk index at CHROMA_DIR, so every replica sees the same data.
+    # "chroma" (default) or "pgvector": Postgres + pgvector at VECTOR_DATABASE_URL
+    # (default DATABASE_URL), which gives replicas, failover and PITR backups.
+    vector_backend: str = "chroma"
+    vector_database_url: str | None = None
     chroma_host: str | None = None
     chroma_port: int = 8000
     chroma_ssl: bool = False
@@ -136,6 +140,9 @@ def get_settings() -> Settings:
     _positive("LLM_TIMEOUT_S", llm_timeout)
     _positive("LLM_MAX_RETRIES", llm_retries, allow_zero=True)
     _positive("CHROMA_PORT", chroma_port)
+    vector_backend = os.getenv("VECTOR_BACKEND", "chroma").strip().lower() or "chroma"
+    if vector_backend not in ("chroma", "pgvector"):
+        raise ValueError(f"VECTOR_BACKEND must be chroma or pgvector, got {vector_backend!r}")
     _positive("FAKE_LLM_LATENCY_S", fake_latency, allow_zero=True)
     _positive("LLM_BREAKER_THRESHOLD", breaker_threshold, allow_zero=True)
     _positive("LLM_BREAKER_RESET_S", breaker_reset)
@@ -186,6 +193,8 @@ def get_settings() -> Settings:
         llm_breaker_threshold=breaker_threshold,
         llm_breaker_reset_s=breaker_reset,
         llm_local_fallback=_bool("LLM_LOCAL_FALLBACK"),
+        vector_backend=vector_backend,
+        vector_database_url=os.getenv("VECTOR_DATABASE_URL") or os.getenv("DATABASE_URL") or None,
         chroma_host=os.getenv("CHROMA_HOST") or None,
         chroma_port=chroma_port,
         chroma_ssl=_bool("CHROMA_SSL"),

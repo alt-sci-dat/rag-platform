@@ -29,7 +29,8 @@ jobs:
     name: Lint and test
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Real Valkey and Chroma for the shared-state and backup/restore tests.
+    # Real Valkey and Chroma for the shared-state and backup/restore tests, and
+    # Postgres + pgvector for the second pass on VECTOR_BACKEND=pgvector.
     services:
       valkey:
         image: valkey/valkey:8.1-alpine
@@ -37,6 +38,14 @@ jobs:
       chroma:
         image: chromadb/chroma:1.5.9
         ports: ["8001:8000"]
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: docchat
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
     env:
       TEST_REDIS_URL: redis://localhost:6379/0
       CHROMA_TEST_HOST: localhost
@@ -71,6 +80,12 @@ jobs:
 
       - name: Test (including the real MiniLM model) with coverage gate
         run: pytest --cov --cov-report=term --cov-report=xml
+
+      - name: Test again with documents in Postgres + pgvector
+        env:
+          VECTOR_BACKEND: pgvector
+          VECTOR_DATABASE_URL: postgresql+psycopg://postgres:docchat@localhost:5432/postgres
+        run: pytest -m "not model" -p no:cacheprovider --no-cov
 
       - name: Upload coverage report
         if: always()

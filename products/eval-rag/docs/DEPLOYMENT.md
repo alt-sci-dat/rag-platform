@@ -154,6 +154,8 @@ provider quotas for throughput.
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `VECTOR_BACKEND` | `chroma` | `pgvector` serves the index from Postgres with the pgvector extension (replicas, failover, point-in-time backups). Build it with `python scripts/build_index.py` and the same settings. |
+| `VECTOR_DATABASE_URL` | `DATABASE_URL` | Postgres for `VECTOR_BACKEND=pgvector`. |
 | `CHROMA_HOST` / `CHROMA_PORT` / `CHROMA_SSL` | unset / `8000` / `false` | Use a shared Chroma server instead of the embedded index. |
 | `CHROMA_AUTH_TOKEN` | unset | Sent as `Authorization: Bearer` (for an auth proxy in front of Chroma). |
 | `REDIS_URL` | unset | Share rate limits across replicas, e.g. `redis://valkey:6379/0`. |

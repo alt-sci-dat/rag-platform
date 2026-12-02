@@ -31,7 +31,8 @@ jobs:
   tests:
     name: Tier 1 - deterministic tests
     runs-on: ubuntu-latest
-    # Real Valkey and Chroma for the shared rate limiter and backup/restore tests.
+    # Real Valkey and Chroma for the shared rate limiter and backup/restore tests,
+    # and Postgres + pgvector for VECTOR_BACKEND=pgvector.
     services:
       valkey:
         image: valkey/valkey:8.1-alpine
@@ -39,10 +40,19 @@ jobs:
       chroma:
         image: chromadb/chroma:1.5.9
         ports: ["8001:8000"]
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: eval
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
     env:
       TEST_REDIS_URL: redis://localhost:6379/0
       CHROMA_TEST_HOST: localhost
       CHROMA_TEST_PORT: "8001"
+      EVAL_TEST_PGVECTOR_URL: postgresql+psycopg://postgres:eval@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

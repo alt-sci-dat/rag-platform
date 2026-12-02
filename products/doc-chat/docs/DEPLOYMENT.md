@@ -27,7 +27,7 @@ provisions paid cloud resources.
 
 | Concern | How it is handled |
 |---|---|
-| Shared document storage | `CHROMA_HOST` points every replica at one Chroma server on a persistent volume, so a PDF uploaded through one replica is searchable from all of them. Without it, each process has its own embedded store at `CHROMA_PATH`. |
+| Shared document storage | `VECTOR_BACKEND=pgvector` keeps chunks in Postgres, which can run with replicas and automatic failover. Or `CHROMA_HOST` points every replica at one Chroma server on a persistent volume (no failover). Either way a PDF uploaded through one replica is searchable from all of them. Without either, each process has its own embedded store at `CHROMA_PATH`. |
 | Session state across replicas | `REDIS_URL`: conversation history and the answer cache live in Valkey (TTL `SESSION_TTL_S`, default 24 h), so consecutive requests of one session can land on different replicas. Cache invalidation after an upload is a per-session generation counter. |
 | Rate limits across replicas | One token bucket per API key in Valkey, updated atomically by a Lua script using the server clock. If Valkey is down the API keeps serving: per-replica limits, no history, no cache, and `/ready` reports `"redis": "degraded"` (the replica stays in rotation). |
 | Health | `/health`: process is up (liveness, no dependencies). `/ready`: engine loaded and the Chroma collection reachable, otherwise `503` with the failing check named. |
@@ -160,6 +160,8 @@ and availability, and raise provider quotas for throughput.
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `VECTOR_BACKEND` | `chroma` | `pgvector` keeps document chunks in Postgres with the pgvector extension, scoped by tenant, instead of Chroma. Postgres brings replicas, automatic failover (e.g. CloudNativePG) and point-in-time backups. |
+| `VECTOR_DATABASE_URL` | `DATABASE_URL` | Postgres for `VECTOR_BACKEND=pgvector` (`postgresql+psycopg://user:pass@host/db`). The table and indexes are created on first start. |
 | `CHROMA_HOST` / `CHROMA_PORT` / `CHROMA_SSL` | unset / `8000` / `false` | Use a shared Chroma server instead of the embedded store at `CHROMA_PATH`. |
 | `CHROMA_AUTH_TOKEN` | unset | Sent as `Authorization: Bearer` (for an auth proxy in front of Chroma). |
 | `REDIS_URL` | unset | Share rate limits, history and answer cache across replicas, e.g. `redis://valkey:6379/0`. |
@@ -181,3 +183,10 @@ and availability, and raise provider quotas for throughput.
 | Upload `504` | PDF size, `UPLOAD_TIMEOUT_S`, CPU | Large or scanned PDFs take longer to embed; raise CPU or the timeout. |
 | Many `429` | Per-key budget (`RATE_LIMIT_PER_MINUTE`) | Raise the limit or issue the caller a separate key. |
 | Pods restart in a loop | `kubectl describe pod`, OOMKilled? | Raise the memory limit (the embedding model plus a large PDF needs about 1 to 1.5 GiB). |
+
+## Moving documents from Chroma to Postgres + pgvector
+
+1. Run a Postgres with the pgvector extension (the `pgvector/pgvector:pg17` image, or `CREATE EXTENSION vector` on a managed Postgres that offers it) and set `VECTOR_DATABASE_URL` (or `DATABASE_URL`).
+2. `python scripts/migrate_to_pgvector.py --dry-run` shows how many chunks Chroma holds; without `--dry-run` it copies them, embeddings included, so nothing is re-embedded. Chunks from before tenants existed go to the default tenant. It is safe to run again.
+3. Set `VECTOR_BACKEND=pgvector` and restart the API. `/ready` checks Postgres instead of Chroma.
+4. Keep the Chroma volume until you have checked answers; going back is `VECTOR_BACKEND=chroma`. Uploads made after the switch exist only in Postgres.

@@ -5,6 +5,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Security, status
 from fastapi.concurrency import run_in_threadpool
@@ -60,29 +61,43 @@ def _build_default_graph(settings):
     """Returns (graph, vectorstore). The vector store is kept for readiness checks."""
     from rag.graph import build_graph
     from rag.llm import get_grader_llm, get_llm
-    from rag.vectorstore import get_embeddings, load_vectorstore, make_chroma_client
+    from rag.vectorstore import (
+        get_embeddings,
+        load_vectorstore,
+        make_chroma_client,
+        make_pgvector_store,
+    )
 
     emb = get_embeddings(settings.embedding_model)
-    # A shared Chroma server may still be starting (all pods start together on a
-    # fresh deploy): wait for it rather than crash-looping.
+    pgvector = settings.vector_backend == "pgvector"
+    # A shared Chroma server or Postgres may still be starting (all pods start
+    # together on a fresh deploy): wait for it rather than crash-looping.
     deadline = time.monotonic() + _CHROMA_STARTUP_WAIT_S
+    vs: Any
     while True:
         try:
-            client = make_chroma_client(settings)
-            vs = load_vectorstore(
-                emb, settings.chroma_dir, settings.collection_name, client=client
-            )
+            if pgvector:
+                vs = make_pgvector_store(settings, emb)
+            else:
+                client = make_chroma_client(settings)
+                vs = load_vectorstore(
+                    emb, settings.chroma_dir, settings.collection_name, client=client
+                )
             break
         except Exception as exc:  # noqa: BLE001
-            if not settings.chroma_host or time.monotonic() > deadline:
+            remote = pgvector or settings.chroma_host
+            if not remote or time.monotonic() > deadline:
                 raise
-            logger.warning("Chroma at %s not reachable yet (%s); retrying", settings.chroma_host, exc)
+            logger.warning("Vector store (%s) not reachable yet (%s); retrying",
+                           settings.vector_backend, exc)
             time.sleep(3)
     return build_graph(vs, get_llm(settings), settings, grader=get_grader_llm(settings)), vs
 
 
 def _index_check(vs, collection_name: str) -> Callable[[], None]:
     def count() -> int:
+        if hasattr(vs, "count"):  # PlatformVectorStore (pgvector)
+            return vs.count()
         try:
             return vs._collection.count()
         except Exception:  # noqa: BLE001

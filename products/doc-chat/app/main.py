@@ -190,9 +190,10 @@ def get_engine() -> RAGEngine:
     return rag
 
 
-def _documents(rag: RAGEngine, owner_id: str) -> DocumentsResponse:
+def _documents(rag: RAGEngine, owner_id: str, tenant_id: str) -> DocumentsResponse:
     return DocumentsResponse(
-        chunks_indexed=rag.get_chunk_count(owner_id), docs_ingested=rag.get_indexed_docs(owner_id)
+        chunks_indexed=rag.get_chunk_count(owner_id, tenant_id),
+        docs_ingested=rag.get_indexed_docs(owner_id, tenant_id),
     )
 
 
@@ -259,7 +260,7 @@ async def me(user: Principal = Depends(require_user)):
 @app.get("/documents", response_model=DocumentsResponse)
 async def documents(user: Principal = Depends(require_user), rag: RAGEngine = Depends(get_engine)):
     """The caller's own documents and chunk count."""
-    return await run_in_threadpool(_documents, rag, user.id)
+    return await run_in_threadpool(_documents, rag, user.id, user.tenant_id)
 
 
 @app.post("/upload", response_model=UploadResponse, responses={422: {"model": ErrorResponse}})
@@ -348,15 +349,19 @@ def _ingest_all(
     staged: list[tuple[str, str]], owner_id: str, owner_label: str, tenant_id: str
 ) -> list[dict]:
     results = []
+    rag = engine.rag_engine
     try:
+        if rag is None or rag.store is None:
+            raise HTTPException(status_code=503, detail="Engine is still starting, retry shortly")
         for filename, tmp_path in staged:
             try:
                 results.append(
                     ingest_pdf(
                         tmp_path,
                         filename,
-                        engine.collection,
-                        engine.embedder,
+                        rag.store,
+                        rag.collection,
+                        rag.embedder,
                         owner_id,
                         owner_label,
                         tenant_id,
@@ -383,7 +388,8 @@ async def chat(
             status_code=422, detail=f"question exceeds {settings.max_question_chars} characters"
         )
     response = await run_blocking(
-        settings.request_timeout_s, "generating an answer", rag.answer, req.question, user.id
+        settings.request_timeout_s, "generating an answer", rag.answer, req.question, user.id,
+        user.tenant_id,
     )
     await run_in_threadpool(
         services.audit.record,
@@ -409,7 +415,8 @@ async def clear(user: Principal = Depends(require_user), rag: RAGEngine = Depend
 async def reset(user: Principal = Depends(require_user), rag: RAGEngine = Depends(get_engine)):
     """Delete the caller's documents and history. Other users are untouched."""
     removed = await run_blocking(
-        settings.request_timeout_s, "deleting documents", rag.delete_owner_documents, user.id
+        settings.request_timeout_s, "deleting documents", rag.delete_owner_documents, user.id,
+        user.tenant_id,
     )
     logger.info("User %s reset their documents (%d chunks)", user.id, removed)
     await run_in_threadpool(
@@ -448,7 +455,8 @@ async def admin_reset_owner(
     if owner_tenant is not None and owner_tenant != admin.tenant_id:
         raise HTTPException(status_code=404, detail="No such owner in your tenant")
     removed = await run_blocking(
-        settings.request_timeout_s, "deleting documents", rag.delete_owner_documents, owner_id
+        settings.request_timeout_s, "deleting documents", rag.delete_owner_documents, owner_id,
+        admin.tenant_id,
     )
     logger.warning("Admin %s deleted %d chunks owned by %s", admin.id, removed, owner_id)
     await run_in_threadpool(

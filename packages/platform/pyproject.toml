@@ -21,6 +21,8 @@ dependencies = [
 redis = ["redis>=5.0,<7"]
 # Postgres driver for DATABASE_URL=postgresql+psycopg://...
 postgres = ["psycopg[binary]>=3.2,<4"]
+# Chroma vector store adapter (VECTOR_BACKEND=chroma, and migrating to pgvector).
+chroma = ["chromadb>=1.5,<2"]
 # Shared admin API routes.
 fastapi = ["fastapi>=0.115"]
 # OTLP span export (OTEL_EXPORTER_OTLP_ENDPOINT).

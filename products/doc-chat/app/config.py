@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     llm_timeout_s: float = Field(30.0, gt=0)
 
     # --- Production deployment (see docs/DEPLOYMENT.md) ---
+    # Where document chunks live. "chroma" (embedded, or a server via CHROMA_HOST)
+    # or "pgvector": Postgres with the pgvector extension at VECTOR_DATABASE_URL
+    # (default: DATABASE_URL), which gives replicas, failover and point-in-time
+    # backups. Move existing data with scripts/migrate_to_pgvector.py.
+    vector_backend: Literal["chroma", "pgvector"] = "chroma"
+    vector_database_url: str = ""
+    # The shared platform database (tenants, audit log); read here only as the
+    # default pgvector location.
+    database_url: str = ""
     # With CHROMA_HOST set, documents live on a shared Chroma server instead of the
     # embedded store at CHROMA_PATH, so every replica (and the UI) sees the same data.
     chroma_host: str = ""
