@@ -200,9 +200,9 @@ LLM-dependent tests (marked `@pytest.mark.llm`) are skipped automatically when
 `GEMINI_API_KEY` is not set.
 
 CI runs lint, mypy and the coverage-gated tests on every push and PR
-(`.github/workflows/ci.yml`). `.github/workflows/security.yml` runs pip-audit on PRs,
+(`.github/workflows/eval-rag-ci.yml` at the repository root). `.github/workflows/eval-rag-security.yml` runs pip-audit on PRs,
 on `main` and weekly; it fails on any vulnerability not listed in `.pip-audit-baseline`,
-which records the known, accepted findings. Dependabot (`.github/dependabot.yml`) opens
+which records the known, accepted findings. Dependabot (the root `.github/dependabot.yml`) opens
 weekly grouped upgrade PRs for Python packages and GitHub Actions.
 
 ---
@@ -296,7 +296,7 @@ Gemini model deployed to Spaces, so they track regressions in retrieval,
 prompts and guardrail rather than production answer quality.
 
 **Production model eval.** A second workflow,
-`.github/workflows/eval-production.yml`, evaluates the Gemini model that is
+`.github/workflows/eval-rag-eval-production.yml`, evaluates the Gemini model that is
 actually deployed, in its production configuration (Gemini answers and grades
 its own groundedness, Groq fallback off), at no cost:
 
@@ -407,7 +407,6 @@ confidently lying). The threshold is configurable via the
 ├── app.py              # Gradio entrypoint for Hugging Face Spaces
 ├── requirements.txt    # HF Spaces deps, generated from uv.lock
 ├── Dockerfile          # Production image (non-root, baked index, healthcheck)
-├── .github/workflows/  # CI (tests + gated RAGAS eval) and build (lock drift, Docker)
 └── pyproject.toml      # uv/pip project definition
 ```
 

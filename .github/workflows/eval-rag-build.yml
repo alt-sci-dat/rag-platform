@@ -1,11 +1,23 @@
-name: Build
+name: "Eval RAG: Build"
 
 on:
   push:
+    paths:
+      - "products/eval-rag/**"
+      - "packages/**"
+      - ".github/workflows/eval-rag-build.yml"
   pull_request:
+    paths:
+      - "products/eval-rag/**"
+      - "packages/**"
+      - ".github/workflows/eval-rag-build.yml"
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: products/eval-rag
 
 jobs:
   requirements:
@@ -35,7 +47,7 @@ jobs:
       - name: Build image
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: products/eval-rag
           load: true
           tags: eval-rag-agent:ci
           cache-from: type=gha

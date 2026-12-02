@@ -1,6 +1,6 @@
 # Load test
 
-`loadtest/locustfile.py` runs in CI (`.github/workflows/deploy.yml`, job
+`loadtest/locustfile.py` runs in CI (`.github/workflows/eval-rag-deploy.yml`, job
 "Compose stack, failover, backup drill and load test") against the production
 compose stack: nginx, `API_REPLICAS` API containers, one Chroma server and one
 Valkey. Results appear in the job summary and as the `load-test-results`

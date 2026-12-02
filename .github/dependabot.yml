@@ -1,16 +1,16 @@
 version: 2
 updates:
-  # Python dependencies (pyproject.toml + uv.lock).
+  # --- Eval RAG product (pyproject.toml + uv.lock) ---
   - package-ecosystem: "uv"
-    directory: "/"
+    directory: "/products/eval-rag"
     schedule:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
-    labels: ["dependencies"]
+    labels: ["dependencies", "eval-rag"]
     groups:
       # Patch and minor bumps land together; majors get their own PR.
-      python-minor-and-patch:
+      eval-rag-python-minor-and-patch:
         update-types: ["minor", "patch"]
     ignore:
       # langchain v1 is blocked on ragas support (see pyproject.toml); migrate deliberately.
@@ -20,6 +20,25 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "ragas"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  # --- Doc-Chat product (requirements.txt) ---
+  - package-ecosystem: "pip"
+    directory: "/products/doc-chat"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "doc-chat"]
+    groups:
+      doc-chat-python-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "docker"
+    directories: ["/products/eval-rag", "/products/doc-chat"]
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels: ["dependencies", "docker"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

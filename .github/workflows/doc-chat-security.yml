@@ -1,9 +1,17 @@
-name: Security
+name: "Doc-Chat: Security"
 
 on:
   push:
+    paths:
+      - "products/doc-chat/**"
+      - "packages/**"
+      - ".github/workflows/doc-chat-security.yml"
     branches: [main]
   pull_request:
+    paths:
+      - "products/doc-chat/**"
+      - "packages/**"
+      - ".github/workflows/doc-chat-security.yml"
   schedule:
     # Weekly, so newly published advisories surface even without code changes.
     - cron: "17 6 * * 1"
@@ -11,6 +19,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: products/doc-chat
 
 jobs:
   pip-audit:

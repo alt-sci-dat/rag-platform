@@ -6,7 +6,7 @@ How DocChat behaves under concurrent users, measured with
 
 ## How to run it
 
-CI runs it on every change to the deployment (`.github/workflows/deploy.yml`,
+CI runs it on every change to the deployment (`.github/workflows/doc-chat-deploy.yml`,
 job "Compose stack, failover, backup drill and load test"); results appear in
 the job summary and as the `load-test-results` artifact (locust CSV and HTML
 reports, `docker stats` samples). Run it manually with other settings from the

@@ -1,16 +1,28 @@
-name: CI
+name: "Doc-Chat: CI"
 
 on:
   push:
+    paths:
+      - "products/doc-chat/**"
+      - "packages/**"
+      - ".github/workflows/doc-chat-ci.yml"
     branches: [main]
   pull_request:
+    paths:
+      - "products/doc-chat/**"
+      - "packages/**"
+      - ".github/workflows/doc-chat-ci.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: doc-chat-ci-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: products/doc-chat
 
 jobs:
   test:
@@ -37,8 +49,8 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
+            products/doc-chat/requirements.txt
+            products/doc-chat/requirements-dev.txt
 
       - name: Install dependencies (CPU torch)
         run: |
@@ -65,7 +77,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: coverage-xml
-          path: coverage.xml
+          path: products/doc-chat/coverage.xml
           if-no-files-found: ignore
 
   docker:
@@ -80,7 +92,7 @@ jobs:
       - name: Build image
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: products/doc-chat
           load: true
           tags: docchat:ci
           cache-from: type=gha

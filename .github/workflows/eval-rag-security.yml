@@ -1,9 +1,17 @@
-name: Security
+name: "Eval RAG: Security"
 
 on:
   push:
-    branches: [master]
+    paths:
+      - "products/eval-rag/**"
+      - "packages/**"
+      - ".github/workflows/eval-rag-security.yml"
+    branches: [main]
   pull_request:
+    paths:
+      - "products/eval-rag/**"
+      - "packages/**"
+      - ".github/workflows/eval-rag-security.yml"
   schedule:
     # Weekly, so newly published advisories surface even without code changes.
     - cron: "17 6 * * 1"
@@ -11,6 +19,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: products/eval-rag
 
 jobs:
   pip-audit:

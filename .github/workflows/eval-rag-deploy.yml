@@ -1,4 +1,4 @@
-name: Deploy and load test
+name: "Eval RAG: Deploy and load test"
 
 # Brings the production stack up the two supported ways (docker compose, and
 # Kubernetes on a throwaway kind cluster), checks probes, failover and the backup
@@ -9,25 +9,25 @@ name: Deploy and load test
 on:
   pull_request:
     paths:
-      - "app/**"
-      - "scripts/**"
-      - "requirements.txt"
-      - "Dockerfile"
-      - "docker-compose.prod.yml"
-      - "deploy/**"
-      - "loadtest/**"
-      - ".github/workflows/deploy.yml"
+      - ".github/workflows/eval-rag-deploy.yml"
+      - "products/eval-rag/src/**"
+      - "products/eval-rag/scripts/**"
+      - "products/eval-rag/Dockerfile"
+      - "products/eval-rag/docker-compose.prod.yml"
+      - "products/eval-rag/deploy/**"
+      - "products/eval-rag/loadtest/**"
+      - "products/eval-rag/uv.lock"
   push:
     branches: [main]
     paths:
-      - "app/**"
-      - "scripts/**"
-      - "requirements.txt"
-      - "Dockerfile"
-      - "docker-compose.prod.yml"
-      - "deploy/**"
-      - "loadtest/**"
-      - ".github/workflows/deploy.yml"
+      - ".github/workflows/eval-rag-deploy.yml"
+      - "products/eval-rag/src/**"
+      - "products/eval-rag/scripts/**"
+      - "products/eval-rag/Dockerfile"
+      - "products/eval-rag/docker-compose.prod.yml"
+      - "products/eval-rag/deploy/**"
+      - "products/eval-rag/loadtest/**"
+      - "products/eval-rag/uv.lock"
   workflow_dispatch:
     inputs:
       users:
@@ -38,26 +38,30 @@ on:
         default: 2m
       fake_llm_latency_s:
         description: Simulated latency of one LLM call, in seconds
-        default: "1.0"
+        default: "0.8"
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: eval-rag-deploy-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   USERS: ${{ inputs.users || '60' }}
   DURATION: ${{ inputs.duration || '2m' }}
-  FAKE_LLM_LATENCY_S: ${{ inputs.fake_llm_latency_s || '1.0' }}
+  FAKE_LLM_LATENCY_S: ${{ inputs.fake_llm_latency_s || '0.8' }}
+
+defaults:
+  run:
+    working-directory: products/eval-rag
 
 jobs:
   manifests:
     name: Kubernetes manifests validate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: kustomize build | kubeconform
         run: |
           cp deploy/k8s/base/secrets.env.example deploy/k8s/base/secrets.env
@@ -71,77 +75,56 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - name: Free disk space (the image bundles torch)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: docker/setup-buildx-action@v4
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
-          context: .
+          context: products/eval-rag
           load: true
-          tags: docchat:latest
+          tags: eval-rag-agent:latest
+          # Read the cache only: build.yml exports it, and exporting the multi-GB
+          # torch layers twice made this job spend 20+ minutes on the upload.
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Configure
         run: |
-          # Dev-mode auth with a per-run secret: CI mints its own short-lived tokens.
-          secret=$(openssl rand -hex 32)
-          echo "::add-mask::$secret"
-          echo "DEV_JWT_SECRET=$secret" >> "$GITHUB_ENV"
           cat > .env <<EOF
           AUTH_MODE=dev
-          DEV_JWT_SECRET=$secret
-          GROQ_API_KEY=unused-with-fake-llm
+          DEV_JWT_SECRET=ci-only-secret-0123456789abcdef0123
+          GEMINI_API_KEY=unused-with-fake-llm
           LLM_PROVIDER=fake
-          LLM_MIN_INTERVAL_S=0
           FAKE_LLM_LATENCY_S=${FAKE_LLM_LATENCY_S}
           RATE_LIMIT_PER_MINUTE=1000000
           EOF
           mkdir -p results backups && chmod 777 results backups
-          # A test PDF, made by the load test's own stdlib-only generator.
-          python3 - <<'PY'
-          import importlib.util, sys, types
-          sys.modules["locust"] = types.SimpleNamespace(
-              HttpUser=object, between=lambda *a: None, task=lambda *a: (lambda f: f))
-          spec = importlib.util.spec_from_file_location("lf", "loadtest/locustfile.py")
-          lf = importlib.util.module_from_spec(spec); spec.loader.exec_module(lf)
-          open("results/handbook.pdf", "wb").write(lf.PDF)
-          PY
-      - name: Mint test tokens
-        run: |
-          mint() { docker run --rm --env-file .env docchat:latest python -m app.auth mint --sub "$1"; }
-          for v in TOKEN:ci-user RL_TOKEN:ci-ratelimit; do
-            t=$(mint "${v#*:}"); echo "::add-mask::$t"; echo "${v%%:*}=$t" >> "$GITHUB_ENV"
-          done
+          # One dev-mode bearer token for every step (same user = same rate-limit bucket).
+          token=$(docker run --rm -e AUTH_MODE=dev -e DEV_JWT_SECRET=ci-only-secret-0123456789abcdef0123 \
+            eval-rag-agent:latest python -m rag.auth mint --sub loadtest --ttl 7200)
+          echo "::add-mask::$token"
+          echo "TOKEN=$token" >> "$GITHUB_ENV"
       - name: Start stack (2 API replicas)
         run: docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 300
-      - name: Smoke test through the load balancer (upload on one replica, chat on any)
+      - name: Smoke test through the load balancer
         run: |
           curl -fsS localhost:8080/ready | tee /dev/stderr | grep -q '"status":"ready"'
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/chat \
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/query \
             -H 'Content-Type: application/json' -d '{"question":"hi"}')
           test "$code" = 401
-          curl -fsS -X POST localhost:8080/upload -H "Authorization: Bearer $TOKEN" \
-            -F "files=@results/handbook.pdf;type=application/pdf" | tee /dev/stderr
-          for i in 1 2 3 4; do
-            curl -fsS -X POST localhost:8080/chat -H "Authorization: Bearer $TOKEN" \
-              -H 'Content-Type: application/json' -d '{"question":"What is the repo rate?"}' \
-              | tee /dev/stderr | grep -q '"filename":"handbook.pdf"'
-          done
-          # History written by whichever replica answered is in Valkey, under the user's owner id.
-          owner=$(curl -fsS localhost:8080/me -H "Authorization: Bearer $TOKEN" \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
-          test "$(docker compose -f docker-compose.prod.yml exec -T valkey valkey-cli LLEN "docchat:hist:$owner")" -ge 2
+          curl -fsS -X POST localhost:8080/query -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' -d '{"question":"How long do access tokens last?"}' \
+            | tee /dev/stderr | grep -q '"sources":\["auth.md"'
       - name: Shared rate limit across replicas
         run: |
           # Same user, 5/min budget shared by both replicas: the 6th request is limited.
-          docker compose -f docker-compose.prod.yml exec -T valkey valkey-cli --scan --pattern 'docchat:ratelimit:*' \
-            | xargs -r docker compose -f docker-compose.prod.yml exec -T valkey valkey-cli DEL
+          docker compose -f docker-compose.prod.yml exec -T valkey valkey-cli FLUSHALL
           sed -i 's/^RATE_LIMIT_PER_MINUTE=.*/RATE_LIMIT_PER_MINUTE=5/' .env
           docker compose -f docker-compose.prod.yml up -d --wait --no-deps api
           codes=""
           for i in 1 2 3 4 5 6 7 8; do
-            codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/chat \
-              -H "Authorization: Bearer $RL_TOKEN" -H 'Content-Type: application/json' -d '{"question":"q"}')"
+            codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/query \
+              -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"question":"q"}')"
           done
           echo "status codes:$codes"
           test "$(echo $codes | tr ' ' '\n' | grep -c 200)" = 5
@@ -152,8 +135,8 @@ jobs:
           victim=$(docker compose -f docker-compose.prod.yml ps -q api | head -1)
           docker stop "$victim"
           for i in $(seq 1 10); do
-            curl -fsS -X POST localhost:8080/chat -H "Authorization: Bearer $TOKEN" \
-              -H 'Content-Type: application/json' -d '{"question":"When is support available?"}' >/dev/null
+            curl -fsS -X POST localhost:8080/query -H "Authorization: Bearer $TOKEN" \
+              -H 'Content-Type: application/json' -d '{"question":"How do I rotate an API key?"}' >/dev/null
           done
           docker start "$victim"
           docker compose -f docker-compose.prod.yml up -d --wait --no-deps api
@@ -161,10 +144,9 @@ jobs:
         run: |
           deploy/backup.sh
           file=$(ls -1t backups/chroma-*.jsonl.gz | head -1)
-          # Simulate losing the documents: drop the collection, check replicas go not-ready...
+          # Simulate losing the index: drop the collection, check replicas go not-ready...
           docker compose -f docker-compose.prod.yml exec -T api python -c "
-          import chromadb; c = chromadb.HttpClient(host='chroma', port=8000)
-          c.delete_collection('docchat-all-minilm-l6-v2')"
+          import chromadb; c = chromadb.HttpClient(host='chroma', port=8000); c.delete_collection('docs')"
           sleep 2
           code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/ready); echo "ready after loss: $code"
           test "$code" = 503
@@ -174,23 +156,21 @@ jobs:
             curl -fsS localhost:8080/ready | grep -q '"status":"ready"' && break; sleep 2
           done
           curl -fsS localhost:8080/ready | grep -q '"status":"ready"'
-          curl -fsS -X POST localhost:8080/chat -H "Authorization: Bearer $TOKEN" \
+          curl -fsS -X POST localhost:8080/query -H "Authorization: Bearer $TOKEN" \
             -H 'Content-Type: application/json' -d '{"question":"How long do access tokens last?"}' \
-            | grep -q '"filename":"handbook.pdf"'
+            | grep -q '"sources":\["auth.md"'
           echo "restored from $file" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Load test - 1 replica, then 3 replicas
         run: |
-          # The proxy is on two networks (backend, frontend); locust joins the backend one.
-          net=$(docker network ls -q --filter label=com.docker.compose.project=docchat \
-            --filter label=com.docker.compose.network=backend)
-          test -n "$net"
+          net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' \
+            "$(docker compose -f docker-compose.prod.yml ps -q proxy)")
           run() {
             API_REPLICAS=$1 docker compose -f docker-compose.prod.yml up -d --wait --no-deps api
             sleep 5
             ( while true; do docker stats --no-stream --format '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}'; sleep 15; done ) \
               > "results/replicas-$1-docker-stats.txt" 2>&1 &
             stats_pid=$!
-            docker run --rm --network "$net" -e LOADTEST_DEV_JWT_SECRET="$DEV_JWT_SECRET" \
+            docker run --rm --network "$net" -e LOADTEST_TOKEN="$TOKEN" \
               -v "$PWD/loadtest:/mnt/locust:ro" -v "$PWD/results:/results" \
               locustio/locust:2.37.0 -f /mnt/locust/locustfile.py --host http://proxy:8080 \
               --headless -u "$USERS" -r 10 -t "$DURATION" --only-summary \
@@ -205,8 +185,7 @@ jobs:
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import csv, glob, os
           print(f"### Load test: {os.environ['USERS']} users, {os.environ['DURATION']} per run, "
-                f"fake LLM {os.environ['FAKE_LLM_LATENCY_S']}s/call (1 call per /chat), "
-                f"each user uploads a 3-page PDF first\n")
+                f"fake LLM {os.environ['FAKE_LLM_LATENCY_S']}s/call (2 calls per /query)\n")
           print("| replicas | endpoint | requests | failures | RPS | p50 ms | p95 ms | p99 ms | max ms |")
           print("|---|---|---|---|---|---|---|---|---|")
           for path in sorted(glob.glob("results/replicas-*_stats.csv")):
@@ -218,11 +197,11 @@ jobs:
           PY
           echo '```' >> "$GITHUB_STEP_SUMMARY"; uname -a >> "$GITHUB_STEP_SUMMARY"; nproc >> "$GITHUB_STEP_SUMMARY"
           free -h >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: load-test-results
-          path: results/
+          path: products/eval-rag/results/
       - name: Logs
         if: failure()
         run: docker compose -f docker-compose.prod.yml logs --tail 200
@@ -232,57 +211,45 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - name: Free disk space (the image bundles torch)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: docker/setup-buildx-action@v4
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
-          context: .
+          context: products/eval-rag
           load: true
-          tags: docchat:ci
+          tags: eval-rag-agent:ci
           cache-from: type=gha
       - uses: helm/kind-action@v1
         with:
           cluster_name: ci
       - name: Load image into the cluster
-        run: kind load docker-image docchat:ci --name ci
+        run: kind load docker-image eval-rag-agent:ci --name ci
       - name: Apply manifests
         run: |
-          secret=$(openssl rand -hex 32)
-          echo "::add-mask::$secret"
-          printf 'DEV_JWT_SECRET=%s\nGROQ_API_KEY=unused-with-fake-llm\n' "$secret" > deploy/k8s/base/secrets.env
-          token=$(docker run --rm -e AUTH_MODE=dev -e DEV_JWT_SECRET="$secret" docchat:ci \
-            python -m app.auth mint --sub k8s-ci)
-          echo "::add-mask::$token"; echo "TOKEN=$token" >> "$GITHUB_ENV"
+          printf 'GEMINI_API_KEY=unused-with-fake-llm\nGROQ_API_KEY=\nDEV_JWT_SECRET=ci-only-secret-0123456789abcdef0123\n' > deploy/k8s/base/secrets.env
           kubectl apply -k deploy/k8s/overlays/ci
-      - name: Wait for Chroma, Valkey and the API rollout
+      - name: Wait for Chroma, index seeding and the API rollout
         run: |
-          ns=docchat
+          ns=eval-rag-agent
           kubectl -n $ns rollout status statefulset/chroma --timeout=180s
-          kubectl -n $ns rollout status deployment/valkey --timeout=180s
+          kubectl -n $ns wait --for=condition=complete job/seed-index --timeout=600s
           kubectl -n $ns rollout status deployment/api --timeout=600s
           kubectl -n $ns get pods -o wide
       - name: Smoke test through the Service
         run: |
-          kubectl -n docchat port-forward svc/api 8080:80 >/tmp/pf.log 2>&1 &
+          kubectl -n eval-rag-agent port-forward svc/api 8080:80 >/tmp/pf.log 2>&1 &
           sleep 5
           curl -fsS localhost:8080/ready | tee /dev/stderr | grep -q '"status":"ready"'
-          python3 - <<'PY'
-          import importlib.util, sys, types
-          sys.modules["locust"] = types.SimpleNamespace(
-              HttpUser=object, between=lambda *a: None, task=lambda *a: (lambda f: f))
-          spec = importlib.util.spec_from_file_location("lf", "loadtest/locustfile.py")
-          lf = importlib.util.module_from_spec(spec); spec.loader.exec_module(lf)
-          open("/tmp/handbook.pdf", "wb").write(lf.PDF)
-          PY
-          curl -fsS -X POST localhost:8080/upload -H "Authorization: Bearer $TOKEN" \
-            -F "files=@/tmp/handbook.pdf;type=application/pdf"
-          curl -fsS -X POST localhost:8080/chat -H "Authorization: Bearer $TOKEN" \
-            -H 'Content-Type: application/json' -d '{"question":"What is the repo rate?"}' \
-            | tee /dev/stderr | grep -q '"filename":"handbook.pdf"'
+          token=$(kubectl -n eval-rag-agent exec deploy/api -- python -m rag.auth mint --sub ci-user)
+          curl -fsS -X POST localhost:8080/query -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' -d '{"question":"How long do access tokens last?"}' \
+            | tee /dev/stderr | grep -q '"sources":\["auth.md"'
       - name: Readiness follows Chroma (pods leave and rejoin rotation)
         run: |
-          ns=docchat
+          ns=eval-rag-agent
           restarts_before=$(kubectl -n $ns get pods -l app.kubernetes.io/name=api \
             -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{" "}{end}')
           kubectl -n $ns scale statefulset/chroma --replicas=0
@@ -301,15 +268,16 @@ jobs:
           echo "api restarts before: $restarts_before after: $restarts"; test "$restarts" = "$restarts_before"
       - name: Backup CronJob runs and writes a verified backup
         run: |
-          ns=docchat
+          ns=eval-rag-agent
           kubectl -n $ns create job backup-now --from=cronjob/chroma-backup
           kubectl -n $ns wait --for=condition=complete job/backup-now --timeout=300s
           kubectl -n $ns logs job/backup-now | tee /dev/stderr | grep -q "backup ok"
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl -n docchat get all,pvc,events || true
-          kubectl -n docchat describe pods || true
-          kubectl -n docchat logs -l app.kubernetes.io/name=api --tail=100 || true
-          kubectl -n docchat logs statefulset/chroma --tail=50 || true
-          kubectl -n docchat logs statefulset/chroma --previous --tail=50 || true
+          kubectl -n eval-rag-agent get all,pvc,events || true
+          kubectl -n eval-rag-agent describe pods || true
+          kubectl -n eval-rag-agent logs -l app.kubernetes.io/name=api --tail=100 || true
+          kubectl -n eval-rag-agent logs statefulset/chroma --tail=50 || true
+          kubectl -n eval-rag-agent logs statefulset/chroma --previous --tail=50 || true
+          kubectl -n eval-rag-agent logs job/seed-index --tail=100 || true
