@@ -19,6 +19,10 @@ prometheus-client==0.26.0
 opentelemetry-api==1.45.2
 opentelemetry-sdk==1.45.2
 opentelemetry-exporter-otlp-proto-http==1.45.2
+# Shared platform database: tenants and audit log (DATABASE_URL).
+SQLAlchemy==2.0.51
+alembic==1.20.1
+psycopg[binary]==3.3.9
 # Security floors for transitive dependencies (see .pip-audit-baseline).
 pillow==13.0.0
 transformers==5.24.1

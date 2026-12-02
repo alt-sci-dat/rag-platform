@@ -10,7 +10,7 @@ requires-python = ">=3.11,<3.13"
 dependencies = [
     # Shared platform modules (identity, HTTP security, observability); see
     # packages/platform and [tool.uv.sources] below.
-    "ragplatform",
+    "ragplatform[postgres]",
     "langgraph>=1.0.10,<2.0",
     "langchain-core>=1.2.22,<2.0",
     "langchain-community>=0.4.0,<0.5",

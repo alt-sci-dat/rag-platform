@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 from groq import Groq
 from opentelemetry import trace
+from ragplatform.identity import DEFAULT_TENANT
 from ragplatform.observability import METRICS, record_llm_usage
 from tenacity import retry, stop_after_attempt, wait_exponential
 
@@ -315,6 +316,14 @@ class RAGEngine:
             return 0
         return len(self.collection.get(where={"owner": owner_id}, include=[])["ids"])
 
+    def owner_tenant(self, owner_id: str) -> str | None:
+        """The tenant an owner's documents belong to, or None if they have none."""
+        got = self.collection.get(where={"owner": owner_id}, include=["metadatas"], limit=1)
+        metas = got["metadatas"] or []
+        if not metas:
+            return None
+        return str((metas[0] or {}).get("tenant") or DEFAULT_TENANT)
+
     def delete_owner_documents(self, owner_id: str) -> int:
         """Delete every chunk owned by ``owner_id`` and its history. Returns the chunk count removed."""
         if not owner_id:
@@ -325,15 +334,19 @@ class RAGEngine:
         self.clear_history(owner_id)
         return len(ids)
 
-    def list_owners(self) -> list[dict]:
-        """Per-owner document names and chunk counts across the whole store (admin view).
+    def list_owners(self, tenant_id: str = DEFAULT_TENANT) -> list[dict]:
+        """Per-owner document names and chunk counts in one tenant (admin view).
 
-        Reads only metadata, but scans every chunk: fine for an admin call, not a hot path.
+        Chunks stored before tenants existed have no ``tenant`` and belong to the
+        default tenant. Reads only metadata, but scans every chunk: fine for an
+        admin call, not a hot path.
         """
         metas = self.collection.get(include=["metadatas"])["metadatas"] or []
         owners: dict[str, dict] = {}
         for m in metas:
             if not m or not m.get("owner"):
+                continue
+            if str(m.get("tenant") or DEFAULT_TENANT) != tenant_id:
                 continue
             entry = owners.setdefault(
                 str(m["owner"]), {"owner_id": m["owner"], "label": "", "documents": set(), "chunks": 0}

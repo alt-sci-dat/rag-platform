@@ -32,12 +32,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import threading
 import time
 import urllib.request
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import jwt
 from jwt import PyJWKClient
@@ -49,6 +50,9 @@ DEV_ISSUER = "urn:dev-auth"
 DEV_AUDIENCE = "dev-api"
 _MIN_DEV_SECRET = 32
 _NETWORK_TIMEOUT_S = 5
+DEFAULT_TENANT = "default"
+# Tenant ids end up in storage keys, collection names and log lines.
+_VALID_TENANT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class AuthConfigError(ValueError):
@@ -80,6 +84,8 @@ class Principal:
     issuer: str
     roles: frozenset[str] = field(default_factory=frozenset)
     name: str = ""
+    # The client organisation the caller belongs to (see AuthConfig.tenant_claim).
+    tenant_id: str = DEFAULT_TENANT
 
     @property
     def id(self) -> str:
@@ -114,6 +120,11 @@ class AuthConfig:
     dev_secret: str = ""
     leeway_s: int = 30
     jwks_cache_s: int = 300
+    # Claim naming the caller's tenant (organisation), e.g. "tid" (Entra ID),
+    # "org_id", or a dotted path. Empty: every caller is in ``default_tenant``
+    # (a single-client install).
+    tenant_claim: str = ""
+    default_tenant: str = DEFAULT_TENANT
 
     @property
     def effective_issuer(self) -> str:
@@ -140,6 +151,10 @@ class AuthConfig:
                 raise AuthConfigError(
                     f"OIDC_ALGORITHMS must be asymmetric (RS*/PS*/ES*/EdDSA), got {weak}"
                 )
+        if not _VALID_TENANT.match(self.default_tenant):
+            raise AuthConfigError(
+                "DEFAULT_TENANT must be 1-64 letters, digits, '.', '_' or '-'"
+            )
         if self.mode == "dev" and len(self.dev_secret) < _MIN_DEV_SECRET:
             raise AuthConfigError(
                 f"AUTH_MODE=dev needs DEV_JWT_SECRET of at least {_MIN_DEV_SECRET} characters"
@@ -190,7 +205,7 @@ class Authenticator:
 
     def authenticate(self, token: str | None) -> Principal:
         if self.config.mode == "none":
-            return ANONYMOUS
+            return replace(ANONYMOUS, tenant_id=self.config.default_tenant)
         if not token:
             raise AuthError(401, "Missing bearer token")
         key = self._signing_key(token)
@@ -223,7 +238,20 @@ class Authenticator:
             issuer=str(claims["iss"]),
             roles=map_roles(token_roles, self.config),
             name=name,
+            tenant_id=self._tenant(claims),
         )
+
+    def _tenant(self, claims: dict) -> str:
+        if not self.config.tenant_claim:
+            return self.config.default_tenant
+        value = _claim(claims, self.config.tenant_claim)
+        if value is None or value == "":
+            # Fail closed: a token without an organisation must not land in a shared one.
+            raise AuthError(403, "Token has no tenant")
+        tenant = str(value)
+        if not _VALID_TENANT.match(tenant):
+            raise AuthError(403, "Token tenant is not a valid tenant id")
+        return tenant
 
     def _signing_key(self, token: str):
         if self.config.mode == "dev":
@@ -271,6 +299,7 @@ def mint_dev_token(
     *,
     name: str = "",
     ttl_s: int = 3600,
+    tenant: str = "",
 ) -> str:
     """Create an HS256 token accepted in ``dev`` mode."""
     if config.mode != "dev":
@@ -295,6 +324,12 @@ def mint_dev_token(
         for part in parts[:-1]:
             target = target.setdefault(part, {})
         target[parts[-1]] = role_list
+    if tenant:
+        parts = (config.tenant_claim or "tenant").split(".")
+        target = claims
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+        target[parts[-1]] = tenant
     return jwt.encode(claims, config.dev_secret, algorithm="HS256")
 
 
@@ -306,9 +341,13 @@ def run_cli(argv: list[str] | None, config: AuthConfig) -> int:
     mint.add_argument("--role", action="append", default=[], help="Role claim value; repeatable.")
     mint.add_argument("--name", default="", help="Display name (preferred_username).")
     mint.add_argument("--ttl", type=int, default=3600, help="Lifetime in seconds.")
+    mint.add_argument("--tenant", default="", help="Tenant id (written to OIDC_TENANT_CLAIM).")
     args = parser.parse_args(argv)
     try:
-        print(mint_dev_token(config, args.sub, args.role, name=args.name, ttl_s=args.ttl))
+        token = mint_dev_token(
+            config, args.sub, args.role, name=args.name, ttl_s=args.ttl, tenant=args.tenant
+        )
+        print(token)
     except AuthConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
