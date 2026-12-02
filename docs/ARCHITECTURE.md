@@ -35,7 +35,7 @@ The full design is kept as a living document: <https://claude.ai/artifact/CVKFb1
 | 0 | This monorepo: both products with history, CI per product |
 | 1 | Platform core: config, observability, http security, identity extracted from the duplicated code |
 | 2 | db, tenancy, audit |
-| 3 | LLM gateway shared by both products |
+| 3 | LLM gateway shared by both products (`ragplatform.llm`: provider chain, retries, circuit breakers, Groq/Ollama/vLLM over HTTP, LangChain adapter for Gemini). Per-tenant concurrency limits arrive with quotas in Phase 7 |
 | 4 | Retrieval interface, pgvector backend with failover |
 | 5 | Ingestion worker |
 | 6 | Shared answer pipeline (citations + guardrail in both) |

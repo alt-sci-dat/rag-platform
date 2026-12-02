@@ -94,3 +94,21 @@ def test_gemini_rate_limiter_is_shared_by_generator_and_grader():
     assert gen.rate_limiter is not None
     assert gen.rate_limiter is grader.rate_limiter is gemini_rate_limiter(8)
     assert get_llm(_settings(gemini_api_key="x", llm_rpm=0))._primary.rate_limiter is None
+
+
+def test_local_fallback_appends_ollama_and_breaker_settings_apply():
+    from rag.llm import get_llm
+
+    s = _settings(gemini_api_key="x", groq_api_key="y", llm_local_fallback=True,
+                  llm_breaker_threshold=2, llm_breaker_reset_s=5.0)
+    llm = get_llm(s)
+    assert [p.name for p in llm.providers] == ["gemini", "groq", "ollama"]
+    assert llm.breaker(0).threshold == 2 and llm.breaker(0).reset_after_s == 5.0
+    assert [p.name for p in get_llm(s, fallback=False).providers] == ["gemini"]
+
+
+def test_breaker_skips_failing_primary():
+    llm = ResilientLLM(primary=_Fail(), secondary=_Ok("b"), breaker_threshold=1)
+    assert llm.invoke("q") == "b"
+    assert llm.breaker(0).state == "open"
+    assert llm.invoke("q") == "b"

@@ -75,7 +75,7 @@ docchat/
 ├── app/
 │   ├── main.py          # FastAPI app — /health, /upload, /chat, /clear, /reset
 │   ├── ingest.py        # PDF → text → 500-token chunks → ChromaDB
-│   ├── rag.py           # Retrieve → prompt build → Groq call → citation parse
+│   ├── rag.py           # Retrieve → prompt build → LLM gateway call → citation parse
 │   ├── config.py        # Pydantic-settings from .env
 │   ├── models.py        # Request/response schemas
 │   └── __init__.py
@@ -164,7 +164,11 @@ The API is locked down by default (see [Authentication and roles](#authenticatio
 | `MAX_REQUEST_BYTES` | `16384` | JSON bodies above this → `413`, also for chunked requests. `/upload` allows `MAX_FILES_PER_UPLOAD × MAX_UPLOAD_MB` + 1 MB. |
 | `REQUEST_TIMEOUT_S` | `60` | Budget for `/chat` and `/reset`; exceeded → `504`. |
 | `UPLOAD_TIMEOUT_S` | `300` | Budget for parsing and embedding one `/upload`. |
-| `LLM_TIMEOUT_S` | `30` | Network timeout per Groq call (retried `MAX_RETRIES` times). |
+| `LLM_TIMEOUT_S` | `30` | Network timeout per LLM call (up to `MAX_RETRIES` attempts per provider). |
+| `LLM_PROVIDER` | `groq` | `groq`, or `ollama` for a self-hosted open model with no key or quota. `fake` is for load tests only. |
+| `LLM_FALLBACK` | _(empty)_ | `ollama` or `groq`: answers when the provider fails or its circuit breaker is open. |
+| `LLM_BREAKER_THRESHOLD` / `LLM_BREAKER_RESET_S` | `5` / `30` | After this many consecutive failed requests a provider is skipped for this many seconds. `0` disables. |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://localhost:11434` / `llama3.2:3b` | Where the Ollama server is and which model it serves. |
 
 Unauthenticated uploads are rejected before the body is read. Endpoints are `async`; PDF parsing, embedding, ChromaDB and Groq calls run in the threadpool, so one slow request does not stall the others. A request that times out returns `504` while its worker thread finishes in the background.
 
@@ -205,7 +209,7 @@ Embeddings come from `sentence-transformers` (`EMBED_MODEL`, default `all-MiniLM
 
 **Session memory**: Last 6 messages (3 turns) included in each prompt so follow-up questions work. Stored in memory per user.
 
-**Retry logic**: Groq API calls use `tenacity` with exponential backoff (2s → 4s → 8s, max 3 attempts) to handle rate limits gracefully.
+**Retry, fallback and circuit breaker**: LLM calls go through the shared gateway (`ragplatform.llm`). Rate limits, timeouts and 5xx errors are retried with exponential backoff (2s → 4s → 8s, `MAX_RETRIES` attempts). If the provider still fails, `LLM_FALLBACK` (for example a local Ollama model) answers instead, and after `LLM_BREAKER_THRESHOLD` consecutive failures the provider is skipped for `LLM_BREAKER_RESET_S` seconds so users don't wait on a provider that is down. The `llm_circuit_open` and `llm_fallbacks_total` metrics show when this happens.
 
 ## Eval Harness
 

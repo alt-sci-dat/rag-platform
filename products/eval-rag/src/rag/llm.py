@@ -4,104 +4,53 @@ import logging
 import time
 from typing import Any, Protocol
 
-from opentelemetry import trace
-
-from ragplatform.observability import METRICS, record_llm_usage
+from ragplatform.llm import LangChainProvider, LLMGateway
+from ragplatform.llm import describe_langchain_model as _describe  # noqa: F401 - re-export
+from ragplatform.llm import message_text as _text  # noqa: F401 - re-export
+from ragplatform.llm import message_usage as _usage  # noqa: F401 - re-export
 
 logger = logging.getLogger(__name__)
-tracer = trace.get_tracer(__name__)
 
 
 class ChatModel(Protocol):
     def invoke(self, prompt: str, /) -> Any: ...
 
 
-def _describe(model: Any) -> tuple[str, str]:
-    """(provider, model name) for a LangChain chat model, for metrics labels."""
-    name = getattr(model, "model", None) or getattr(model, "model_name", None) or "unknown"
-    cls = type(model).__name__.lower()
-    if "google" in cls or "gemini" in cls:
-        provider = "gemini"
-    elif "groq" in cls:
-        provider = "groq"
-    elif "ollama" in cls:
-        provider = "ollama"
-    else:
-        provider = cls or "unknown"
-    return provider, str(name)
+class ResilientLLM(LLMGateway):
+    """The shared LLM gateway over LangChain chat models.
 
-
-def _usage(message: Any) -> tuple[int, int]:
-    """Input and output token counts from a LangChain AIMessage, or zeros."""
-    meta = getattr(message, "usage_metadata", None) or {}
-    try:
-        return int(meta.get("input_tokens", 0) or 0), int(meta.get("output_tokens", 0) or 0)
-    except (AttributeError, TypeError, ValueError):
-        return 0, 0
-
-
-def _text(message: Any) -> str:
-    """Plain text of a chat model reply.
-
-    langchain v1 providers (notably langchain-google-genai 4.x) may return
-    ``content`` as a list of content blocks instead of a string; keep only the
-    text blocks so callers always get a ``str``.
+    Calls the primary, then each fallback in order. A circuit breaker per model
+    skips one that keeps failing (``LLM_BREAKER_THRESHOLD`` consecutive errors)
+    for ``LLM_BREAKER_RESET_S`` seconds. Retries are left to each SDK
+    (``LLM_MAX_RETRIES``), so the gateway itself does not retry.
     """
-    content = getattr(message, "content", message)
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text":
-                parts.append(str(block.get("text", "")))
-        return "".join(parts)
-    return str(content)
 
-
-def _instrumented_invoke(model: ChatModel, prompt: str, role: str) -> str:
-    provider, name = _describe(model)
-    with tracer.start_as_current_span(f"llm.{provider}") as span:
-        span.set_attribute("gen_ai.system", provider)
-        span.set_attribute("gen_ai.request.model", name)
-        span.set_attribute("llm.role", role)
-        start = time.perf_counter()
-        try:
-            message = model.invoke(prompt)
-        except Exception as exc:
-            METRICS.llm_calls.labels(provider, name, "error").inc()
-            span.record_exception(exc)
-            span.set_status(trace.Status(trace.StatusCode.ERROR, str(exc)))
-            raise
-        finally:
-            METRICS.llm_latency.labels(provider, name).observe(time.perf_counter() - start)
-        METRICS.llm_calls.labels(provider, name, "success").inc()
-        input_tokens, output_tokens = _usage(message)
-        record_llm_usage(provider, name, input_tokens, output_tokens)
-        return _text(message)
-
-
-class ResilientLLM:
-    """Calls the primary LLM, falling back to the secondary on any error."""
-
-    def __init__(self, primary: ChatModel, secondary: ChatModel | None = None) -> None:
+    def __init__(
+        self,
+        primary: ChatModel,
+        secondary: ChatModel | None = None,
+        *,
+        fallbacks: tuple[ChatModel, ...] = (),
+        breaker_threshold: int = 5,
+        breaker_reset_s: float = 30.0,
+    ) -> None:
+        models = [primary, *([secondary] if secondary is not None else []), *fallbacks]
+        super().__init__(
+            [LangChainProvider(m) for m in models],
+            retries=0,
+            breaker_threshold=breaker_threshold,
+            breaker_reset_s=breaker_reset_s,
+        )
         self._primary = primary
         self._secondary = secondary
+        self._models = models
 
-    def invoke(self, prompt: str) -> str:
-        try:
-            return _instrumented_invoke(self._primary, prompt, "primary")
-        except Exception as exc:  # noqa: BLE001 - resilience wrapper
-            if self._secondary is None:
-                raise
-            METRICS.llm_fallbacks.inc()
-            logger.warning(
-                "Primary LLM failed; falling back to secondary",
-                extra={"error_type": type(exc).__name__, "error": str(exc)},
-            )
-            return _instrumented_invoke(self._secondary, prompt, "secondary")
+
+def _breaker(settings) -> dict[str, Any]:
+    return {
+        "breaker_threshold": getattr(settings, "llm_breaker_threshold", 5),
+        "breaker_reset_s": getattr(settings, "llm_breaker_reset_s", 30.0),
+    }
 
 
 class FakeLLM:
@@ -131,7 +80,7 @@ def get_llm(settings, fallback: bool = True) -> ResilientLLM | FakeLLM:
         logger.warning("LLM_PROVIDER=fake: answers are synthetic. Use only for load tests.")
         return FakeLLM(settings.fake_llm_latency_s)
     if settings.llm_provider == "ollama":
-        return ResilientLLM(primary=_ollama(settings, settings.ollama_model))
+        return ResilientLLM(primary=_ollama(settings, settings.ollama_model), **_breaker(settings))
     if settings.llm_provider != "gemini":
         raise ValueError(
             f"Unknown LLM_PROVIDER {settings.llm_provider!r}; use 'gemini', 'ollama' or 'fake'"
@@ -148,7 +97,14 @@ def get_llm(settings, fallback: bool = True) -> ResilientLLM | FakeLLM:
             timeout=settings.llm_timeout_s,
             max_retries=settings.llm_max_retries,
         )
-    return ResilientLLM(primary=primary, secondary=secondary)
+    # Last resort: a local open model, so answers keep flowing when both free
+    # cloud quotas are spent (LLM_LOCAL_FALLBACK=true, needs OLLAMA_BASE_URL).
+    local = (_ollama(settings, settings.ollama_model),) if fallback and getattr(
+        settings, "llm_local_fallback", False
+    ) else ()
+    return ResilientLLM(
+        primary=primary, secondary=secondary, fallbacks=local, **_breaker(settings)
+    )
 
 
 def get_grader_llm(settings) -> ResilientLLM | None:
@@ -157,9 +113,9 @@ def get_grader_llm(settings) -> ResilientLLM | None:
         return None
     provider = settings.guardrail_provider or settings.llm_provider
     if provider == "ollama":
-        return ResilientLLM(primary=_ollama(settings, settings.guardrail_model))
+        return ResilientLLM(primary=_ollama(settings, settings.guardrail_model), **_breaker(settings))
     if provider == "gemini":
-        return ResilientLLM(primary=_gemini(settings, settings.guardrail_model))
+        return ResilientLLM(primary=_gemini(settings, settings.guardrail_model), **_breaker(settings))
     raise ValueError(f"Unknown GUARDRAIL_PROVIDER {provider!r}; use 'gemini' or 'ollama'")
 
 

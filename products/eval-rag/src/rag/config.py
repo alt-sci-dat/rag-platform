@@ -51,6 +51,12 @@ class Settings:
     # Per-LLM-call network timeout and SDK retry count.
     llm_timeout_s: float = 30.0
     llm_max_retries: int = 2
+    # LLM gateway circuit breaker: after this many consecutive failures a model is
+    # skipped for LLM_BREAKER_RESET_S seconds (0 disables). LLM_LOCAL_FALLBACK
+    # adds the local Ollama model as the last link of the Gemini -> Groq chain.
+    llm_breaker_threshold: int = 5
+    llm_breaker_reset_s: float = 30.0
+    llm_local_fallback: bool = False
     # --- Production deployment (see docs/DEPLOYMENT.md) ---
     # When CHROMA_HOST is set, the vector store is a shared Chroma server instead of
     # the embedded on-disk index at CHROMA_DIR, so every replica sees the same data.
@@ -116,6 +122,8 @@ def get_settings() -> Settings:
     llm_retries = int(os.getenv("LLM_MAX_RETRIES", "2"))
     chroma_port = int(os.getenv("CHROMA_PORT", "8000"))
     fake_latency = float(os.getenv("FAKE_LLM_LATENCY_S", "0"))
+    breaker_threshold = int(os.getenv("LLM_BREAKER_THRESHOLD", "5"))
+    breaker_reset = float(os.getenv("LLM_BREAKER_RESET_S", "30"))
     llm_provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower() or "gemini"
     if llm_provider not in LLM_PROVIDERS:
         raise ValueError(
@@ -129,6 +137,8 @@ def get_settings() -> Settings:
     _positive("LLM_MAX_RETRIES", llm_retries, allow_zero=True)
     _positive("CHROMA_PORT", chroma_port)
     _positive("FAKE_LLM_LATENCY_S", fake_latency, allow_zero=True)
+    _positive("LLM_BREAKER_THRESHOLD", breaker_threshold, allow_zero=True)
+    _positive("LLM_BREAKER_RESET_S", breaker_reset)
     return Settings(
         # Generator provider (validated above): "gemini" (default, with Groq
         # fallback), "ollama" (local open model, no API key; what CI uses for the
@@ -173,6 +183,9 @@ def get_settings() -> Settings:
         request_timeout_s=request_timeout,
         llm_timeout_s=llm_timeout,
         llm_max_retries=llm_retries,
+        llm_breaker_threshold=breaker_threshold,
+        llm_breaker_reset_s=breaker_reset,
+        llm_local_fallback=_bool("LLM_LOCAL_FALLBACK"),
         chroma_host=os.getenv("CHROMA_HOST") or None,
         chroma_port=chroma_port,
         chroma_ssl=_bool("CHROMA_SSL"),

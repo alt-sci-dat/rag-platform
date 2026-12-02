@@ -147,6 +147,8 @@ All limits are environment variables (see `.env.example`):
 | `MAX_REQUEST_BYTES` | `16384` | Larger request bodies → `413` (also enforced for chunked uploads). |
 | `REQUEST_TIMEOUT_S` | `60` | Total budget for one `/query`; exceeded → `504`. |
 | `LLM_TIMEOUT_S` / `LLM_MAX_RETRIES` | `30` / `2` | Per-call timeout and SDK retries for Gemini and Groq. |
+| `LLM_BREAKER_THRESHOLD` / `LLM_BREAKER_RESET_S` | `5` / `30` | Shared LLM gateway circuit breaker: after this many consecutive failures a model is skipped for this many seconds and the next one in the chain answers. `0` disables. |
+| `LLM_LOCAL_FALLBACK` | `false` | `true` adds the local Ollama model as the last fallback after Gemini and Groq, so answers keep flowing when both free quotas are spent. |
 
 `/health` (liveness) and `/ready` (readiness: index loaded, Chroma reachable,
 shared rate limiter reported) are unauthenticated so load balancers can probe

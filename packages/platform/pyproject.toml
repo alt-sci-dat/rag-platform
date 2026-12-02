@@ -1,7 +1,7 @@
 [project]
 name = "ragplatform"
 version = "0.1.0"
-description = "Shared platform modules for the RAG products: identity, HTTP security, observability"
+description = "Shared platform modules for the RAG products: identity, HTTP security, observability, data, LLM gateway"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "starlette>=0.40",
@@ -12,6 +12,8 @@ dependencies = [
     # Tenants and the audit log (DATABASE_URL); SQLite needs nothing else.
     "sqlalchemy>=2.0.30,<3",
     "alembic>=1.13,<2",
+    # LLM gateway: OpenAI-compatible providers (Groq, Ollama, vLLM) over plain HTTP.
+    "httpx>=0.27,<1",
 ]
 
 [project.optional-dependencies]

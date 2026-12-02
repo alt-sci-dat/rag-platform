@@ -6,11 +6,10 @@ from collections import OrderedDict
 from typing import Any
 
 import numpy as np
-from groq import Groq
 from opentelemetry import trace
 from ragplatform.identity import DEFAULT_TENANT
-from ragplatform.observability import METRICS, record_llm_usage
-from tenacity import retry, stop_after_attempt, wait_exponential
+from ragplatform.llm import LLMGateway, Pacer, groq_provider, ollama_provider
+from ragplatform.observability import METRICS
 
 from app.config import settings
 from app.models import ChatResponse, Citation
@@ -31,8 +30,8 @@ tracer = trace.get_tracer(__name__)
 NO_DOCS_MESSAGE = "No documents have been uploaded yet. Please upload a PDF first."
 EMPTY_QUESTION_MESSAGE = "Please enter a question."
 LLM_UNAVAILABLE_MESSAGE = (
-    "The AI backend is temporarily unavailable (rate limit reached). "
-    "Please try again later or check your GROQ_API_KEY quota."
+    "The AI backend is temporarily unavailable (rate limit reached or provider down). "
+    "Please try again later."
 )
 
 
@@ -67,22 +66,38 @@ class LRUCache:
                 del self.cache[key]
 
 
-class RateLimiter:
-    """Spaces out LLM calls across all threads by at least ``min_interval`` seconds."""
+# Spaces out Groq calls (free-tier pacing); now part of the shared LLM gateway.
+RateLimiter = Pacer
 
-    def __init__(self, min_interval: float = 2.0):
-        self.min_interval = min_interval
-        self.last_call = 0.0
-        self._lock = threading.Lock()
 
-    def wait(self) -> None:
-        if self.min_interval <= 0:
-            return
-        with self._lock:
-            elapsed = time.monotonic() - self.last_call
-            if elapsed < self.min_interval:
-                time.sleep(self.min_interval - elapsed)
-            self.last_call = time.monotonic()
+def _provider(name: str):
+    if name == "groq":
+        return groq_provider(
+            settings.groq_api_key,
+            settings.llm_model,
+            timeout_s=settings.llm_timeout_s,
+            min_interval_s=settings.llm_min_interval_s,
+        )
+    return ollama_provider(
+        settings.ollama_base_url, settings.ollama_model, timeout_s=settings.llm_timeout_s
+    )
+
+
+def build_llm_gateway() -> LLMGateway | None:
+    """The provider chain from settings, or None for LLM_PROVIDER=fake."""
+    if settings.llm_provider == "fake":
+        return None
+    chain = [settings.llm_provider]
+    if settings.llm_fallback and settings.llm_fallback != settings.llm_provider:
+        chain.append(settings.llm_fallback)
+    return LLMGateway(
+        [_provider(name) for name in chain],
+        retries=max(settings.max_retries - 1, 0),
+        backoff_s=2.0,
+        max_backoff_s=8.0,
+        breaker_threshold=settings.llm_breaker_threshold,
+        breaker_reset_s=settings.llm_breaker_reset_s,
+    )
 
 
 def build_context(chunks: list[dict]) -> str:
@@ -138,18 +153,14 @@ class RAGEngine:
         # A chromadb Collection, or engine.SelfHealingCollection wrapping one.
         self.collection = collection
         self.embedder = embedder
-        # Retries are handled by tenacity in _call_llm, so the SDK's own are off.
-        self.client = Groq(
-            api_key=settings.groq_api_key, timeout=settings.llm_timeout_s, max_retries=0
-        )
+        # Provider chain with retries, fallback and circuit breakers (ragplatform.llm).
+        self.llm = build_llm_gateway()
         from app.state import build_state
 
         # Conversation history and answer cache, per owner: in-process, or in
         # Redis/Valkey when REDIS_URL is set so every replica serves every user
         # consistently.
         self.history, self.cache = build_state(settings.redis_url, settings.session_ttl_s)
-        # Minimum gap between LLM calls, per process (Groq free-tier pacing).
-        self.rate_limiter = RateLimiter(min_interval=settings.llm_min_interval_s)
 
     def retrieve(self, query: str, owner_id: str) -> list[dict]:
         """Return the top-k chunks for ``query``, only ever from ``owner_id``'s documents.
@@ -217,46 +228,13 @@ class RAGEngine:
             for i in order
         ]
 
-    @retry(
-        stop=stop_after_attempt(settings.max_retries),
-        wait=wait_exponential(multiplier=2, min=2, max=8),
-        reraise=True,
-    )
     def _call_llm(self, messages: list[dict]) -> str:
-        if settings.llm_provider == "fake":
+        if self.llm is None:
             # Load tests only (LLM_PROVIDER=fake): no network call, no quota spent.
             if settings.fake_llm_latency_s:
                 time.sleep(settings.fake_llm_latency_s)
             return FAKE_ANSWER
-        self.rate_limiter.wait()
-        model = settings.llm_model
-        with tracer.start_as_current_span("llm.groq") as span:
-            span.set_attribute("gen_ai.system", "groq")
-            span.set_attribute("gen_ai.request.model", model)
-            start = time.perf_counter()
-            try:
-                resp = self.client.chat.completions.create(
-                    model=model,
-                    messages=messages,  # type: ignore[arg-type]  # plain role/content dicts
-                    temperature=0,
-                    max_tokens=1024,
-                )
-            except Exception as exc:
-                METRICS.llm_calls.labels("groq", model, "error").inc()
-                span.record_exception(exc)
-                span.set_status(trace.Status(trace.StatusCode.ERROR, str(exc)))
-                raise
-            finally:
-                METRICS.llm_latency.labels("groq", model).observe(time.perf_counter() - start)
-            METRICS.llm_calls.labels("groq", model, "success").inc()
-            usage = resp.usage
-            record_llm_usage(
-                "groq",
-                model,
-                usage.prompt_tokens if usage else 0,
-                usage.completion_tokens if usage else 0,
-            )
-            return resp.choices[0].message.content or ""
+        return self.llm.complete(messages).text
 
     def answer(self, question: str, owner_id: str) -> ChatResponse:
         if not owner_id:

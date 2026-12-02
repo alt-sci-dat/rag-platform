@@ -152,6 +152,7 @@ httpx==0.28.1
     #   langchain-core
     #   langgraph-sdk
     #   ollama
+    #   ragplatform
     #   safehttpx
 httpx-sse==0.4.3
     # via langchain-community
