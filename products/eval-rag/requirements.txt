@@ -501,7 +501,7 @@ scipy==1.17.1
     #   sentence-transformers
 semantic-version==2.10.0
     # via gradio
-sentence-transformers==5.7.0
+sentence-transformers==6.3.0
     # via eval-rag-agent
 setuptools==84.2.1
     # via torch
