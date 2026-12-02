@@ -9,7 +9,7 @@ httpx==0.28.1
 tiktoken==0.9.0
 streamlit==1.67.0
 requests==2.33.0
-redis==6.4.0
+redis==8.2.0
 PyJWT[crypto]==2.15.1
 cryptography==50.0.0
 numpy>=1.26,<3
