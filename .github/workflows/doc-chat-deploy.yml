@@ -17,6 +17,7 @@ on:
       - "products/doc-chat/docker-compose.prod.yml"
       - "products/doc-chat/deploy/**"
       - "products/doc-chat/loadtest/**"
+      - "packages/**"
   push:
     branches: [main]
     paths:
@@ -28,6 +29,7 @@ on:
       - "products/doc-chat/docker-compose.prod.yml"
       - "products/doc-chat/deploy/**"
       - "products/doc-chat/loadtest/**"
+      - "packages/**"
   workflow_dispatch:
     inputs:
       users:
@@ -100,6 +102,7 @@ jobs:
           LLM_MIN_INTERVAL_S=0
           FAKE_LLM_LATENCY_S=${FAKE_LLM_LATENCY_S}
           RATE_LIMIT_PER_MINUTE=1000000
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
           EOF
           mkdir -p results backups && chmod 777 results backups
           # A test PDF, made by the load test's own stdlib-only generator.
@@ -165,16 +168,15 @@ jobs:
       - name: Backup and restore drill
         run: |
           deploy/backup.sh
-          file=$(ls -1t backups/chroma-*.jsonl.gz | head -1)
-          # Simulate losing the documents: drop the collection, check replicas go not-ready...
-          docker compose -f docker-compose.prod.yml exec -T api python -c "
-          import chromadb; c = chromadb.HttpClient(host='chroma', port=8000)
-          c.delete_collection('docchat-all-minilm-l6-v2')"
+          file=$(ls -1t backups/pg-*.dump | head -1)
+          # Simulate losing the documents: drop the chunks table, check replicas go not-ready...
+          docker compose -f docker-compose.prod.yml exec -T postgres \
+            psql -U docchat -d docchat -v ON_ERROR_STOP=1 -c 'DROP TABLE rag_chunks'
           sleep 2
           code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/ready); echo "ready after loss: $code"
           test "$code" = 503
           # ...then restore and check they recover (next readiness probe) and answer again.
-          deploy/restore.sh "$file" --replace
+          deploy/restore.sh "$file"
           for i in $(seq 1 30); do
             curl -fsS localhost:8080/ready | grep -q '"status":"ready"' && break; sleep 2
           done

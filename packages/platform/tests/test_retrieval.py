@@ -186,3 +186,19 @@ def test_pgvector_filtered_search_returns_k_among_many_neighbours():
                  [_vec(0.2, 1), _vec(0.3, 1), _vec(0.4, 1)], [{"owner": "me"}] * 3)
     hits = store.search("t", col, _vec(1, 0), k=3, where={"owner": "me"})
     assert sorted(h.id for h in hits) == ["mine1", "mine2", "mine3"]
+
+
+def test_pgvector_readiness_fails_while_the_table_is_missing():
+    store = _pg()
+    store.ping()
+    from sqlalchemy import text
+
+    with store.db.engine.begin() as conn:
+        conn.execute(text("ALTER TABLE rag_chunks RENAME TO rag_chunks_away"))
+    try:
+        with pytest.raises(Exception, match="rag_chunks"):
+            store.ping()
+    finally:
+        with store.db.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE rag_chunks_away RENAME TO rag_chunks"))
+    store.ping()

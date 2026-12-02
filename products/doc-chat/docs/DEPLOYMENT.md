@@ -1,6 +1,7 @@
 # Deploying DocChat
 
-Everything here is free and open source: Docker, nginx, Chroma, Valkey (the
+Everything here is free and open source: Docker, nginx, Postgres with pgvector,
+Chroma, Valkey (the
 BSD-licensed Redis fork; real Redis works too), Kubernetes and kustomize. Nothing
 provisions paid cloud resources.
 
@@ -126,7 +127,18 @@ On k3s, change `ingressClassName` to `traefik`.
 
 ## Backups and restore
 
-The state that matters is the Chroma data: every uploaded document's chunks and
+The docker compose stack keeps documents in Postgres (pgvector) together with the
+tenants and the audit log, so one `pg_dump` covers all of it. Kubernetes still
+runs Chroma until CloudNativePG lands, and the Chroma rows below apply there and
+to compose installs that keep `VECTOR_BACKEND=chroma`.
+
+| Postgres (compose) | |
+|---|---|
+| Scheduled backup | cron: `15 2 * * * cd /srv/docchat && deploy/backup.sh` (keeps the newest 14; `KEEP=` to change) |
+| Backup now | `deploy/backup.sh`: `pg_dump` custom format to `backups/pg-<time>.dump`, checked with `pg_restore --list` before it counts |
+| Restore | `deploy/restore.sh backups/pg-<time>.dump`: replaces every table in the dump in one transaction; replicas are not ready while the chunks table is missing and recover on their next probe |
+
+With Chroma the state that matters is the Chroma data: every uploaded document's chunks and
 embeddings. Conversation history in Valkey is persisted to its volume (append-only
 file) but is short-lived by design (24 h TTL) and is not part of the backups.
 
@@ -144,9 +156,9 @@ file) but is short-lived by design (24 h TTL) and is not part of the backups.
 * **Keep a copy off the machine or cluster.** A backup on the same disk does not
   survive losing that disk. Free options: `rclone` to a free-tier object store,
   or simply `rsync`/`scp` to another machine you own.
-* CI runs the full drill on every change to the deployment: back up, delete the
-  collection, see `/ready` turn 503, restore, see it turn 200 and answer from the
-  restored document again.
+* CI runs the full drill on every change to the deployment: back up Postgres,
+  drop the chunks table, see `/ready` turn 503, restore, see it turn 200 and
+  answer from the restored document again.
 
 ## Capacity and scaling
 

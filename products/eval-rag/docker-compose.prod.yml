@@ -1,18 +1,24 @@
-# Production stack on one host: N API replicas behind nginx, sharing one Chroma
-# server (the vector index) and one Valkey (rate limits). Everything here is free
-# and open source. See docs/DEPLOYMENT.md.
+# Production stack on one host: N API replicas behind nginx, sharing one Postgres
+# with pgvector (the vector index, tenants, audit log) and one Valkey (rate limits).
+# Everything here is free and open source. See docs/DEPLOYMENT.md.
 #
 #   cp .env.example .env            # set OIDC_ISSUER, OIDC_AUDIENCE, GEMINI_API_KEY (+ GROQ_API_KEY)
+#                                   # and POSTGRES_PASSWORD (openssl rand -hex 24)
 #   docker compose -f docker-compose.prod.yml up -d --build --wait
 #   curl -fsS localhost:8080/ready
 #
 # Scale: API_REPLICAS=4 docker compose -f docker-compose.prod.yml up -d --wait
 # Backup: deploy/backup.sh      Restore: deploy/restore.sh <file>
+# The old Chroma setup: VECTOR_BACKEND=chroma in .env and --profile chroma.
 name: eval-rag-agent
 
 x-app: &app
   image: ${IMAGE:-eval-rag-agent:latest}
   env_file: .env
+  environment: &app-env
+    VECTOR_BACKEND: ${VECTOR_BACKEND:-pgvector}
+    DATABASE_URL: postgresql+psycopg://evalrag:${POSTGRES_PASSWORD}@postgres:5432/evalrag
+    CHROMA_HOST: chroma
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
@@ -20,8 +26,30 @@ x-app: &app
   networks: [backend]
 
 services:
+  postgres:
+    # Documents (pgvector), tenants and the audit log. deploy/backup.sh dumps it.
+    # One instance per host here; for automatic failover run Postgres with
+    # replicas (Kubernetes: CloudNativePG, see docs/DEPLOYMENT.md).
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: evalrag
+      POSTGRES_DB: evalrag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evalrag -d evalrag"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+    networks: [backend]
+
   chroma:
+    # Only for VECTOR_BACKEND=chroma: --profile chroma.
     image: chromadb/chroma:1.5.9  # keep in step with chromadb in uv.lock
+    profiles: [chroma]
     user: "1000:1000"
     read_only: true
     tmpfs: [/tmp]
@@ -41,6 +69,7 @@ services:
   chroma-init:
     # Named volumes start root-owned; hand the data dir to Chroma's non-root user once.
     image: busybox:1.37
+    profiles: [chroma]
     command: ["chown", "-R", "1000:1000", "/data"]
     volumes:
       - chroma-data:/data
@@ -66,16 +95,14 @@ services:
       dockerfile: products/eval-rag/Dockerfile
     # Idempotent: content-derived ids, upsert, then remove stale chunks.
     command: ["python", "scripts/build_index.py"]
-    environment:
-      CHROMA_HOST: chroma
     depends_on:
-      chroma: {condition: service_healthy}
+      postgres: {condition: service_healthy}
     restart: "no"
 
   api:
     <<: *app
     environment:
-      CHROMA_HOST: chroma
+      <<: *app-env
       REDIS_URL: redis://valkey:6379/0
       # Only nginx can reach the API, so trust its X-Forwarded-For.
       FORWARDED_ALLOW_IPS: "*"
@@ -117,6 +144,7 @@ services:
     restart: "no"
 
 volumes:
+  postgres-data:
   chroma-data:
 
 networks:
