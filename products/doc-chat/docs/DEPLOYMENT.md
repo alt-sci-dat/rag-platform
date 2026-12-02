@@ -165,7 +165,10 @@ and availability, and raise provider quotas for throughput.
 | `REDIS_URL` | unset | Share rate limits, history and answer cache across replicas, e.g. `redis://valkey:6379/0`. |
 | `SESSION_TTL_S` | `86400` | How long idle history and cached answers stay in Valkey. |
 | `LLM_MIN_INTERVAL_S` | `2.0` | Minimum gap between Groq calls per process; `0` disables. |
-| `LLM_PROVIDER` | `groq` | `fake` returns a canned answer after `FAKE_LLM_LATENCY_S`. Load tests only. |
+| `LLM_PROVIDER` | `groq` | `groq` or `ollama` (self-hosted). `fake` returns a canned answer after `FAKE_LLM_LATENCY_S`. Load tests only. |
+| `LLM_FALLBACK` | _(empty)_ | Second provider (`ollama` or `groq`) used when the first fails or its circuit breaker is open. |
+| `LLM_BREAKER_THRESHOLD` | `5` | Consecutive failed requests before a provider is skipped; `0` disables. |
+| `LLM_BREAKER_RESET_S` | `30` | How long a tripped provider is skipped before one trial request. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies whose `X-Forwarded-For` uvicorn trusts. `*` only when the API is reachable solely through the proxy (as in both setups here). |
 
 ## Runbook
@@ -174,7 +177,7 @@ and availability, and raise provider quotas for throughput.
 |---|---|---|
 | All replicas not ready, `vector_store: failed` | `kubectl -n docchat get pods -l app.kubernetes.io/name=chroma`, Chroma logs | Restart Chroma; if the volume is lost, restore the latest backup. |
 | `/ready` shows `redis: degraded` | Valkey pod/container | Restart Valkey. The API keeps serving with per-replica limits and no history meanwhile. |
-| Answers say "temporarily unavailable" | Groq status and quota | Groq is rate limiting: raise `LLM_MIN_INTERVAL_S` or lower replicas. |
+| Answers say "temporarily unavailable" | Groq status and quota, `llm_circuit_open` | Groq is rate limiting or down: raise `LLM_MIN_INTERVAL_S`, lower replicas, or set `LLM_FALLBACK=ollama` with a local model. |
 | Upload `504` | PDF size, `UPLOAD_TIMEOUT_S`, CPU | Large or scanned PDFs take longer to embed; raise CPU or the timeout. |
 | Many `429` | Per-key budget (`RATE_LIMIT_PER_MINUTE`) | Raise the limit or issue the caller a separate key. |
 | Pods restart in a loop | `kubectl describe pod`, OOMKilled? | Raise the memory limit (the embedding model plus a large PDF needs about 1 to 1.5 GiB). |

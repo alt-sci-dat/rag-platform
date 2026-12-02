@@ -2,9 +2,11 @@
 
 import json
 import logging
-from types import SimpleNamespace
 
+import httpx
+import pytest
 from prometheus_client import REGISTRY
+from ragplatform.llm import LLMUnavailable
 from ragplatform.observability import (
     JsonFormatter,
     RequestUsage,
@@ -14,7 +16,7 @@ from ragplatform.observability import (
     request_usage_var,
 )
 
-from app.rag import RAGEngine
+from app.rag import RAGEngine, build_llm_gateway
 
 RBI = "The Reserve Bank of India kept the repo rate unchanged at 6.50 percent in its policy review."
 
@@ -79,44 +81,74 @@ def test_record_llm_usage_accumulates_per_request():
     assert usage.cost_usd > 0
 
 
-def _fake_groq(response=None, error=None):
-    def create(**_):
-        if error:
-            raise error
-        return response
+def _engine_with_groq(monkeypatch, handler, **overrides):
+    """A RAGEngine whose Groq provider talks to ``handler`` instead of the network."""
+    from app.config import settings
 
-    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    for key, value in {"llm_provider": "groq", "llm_fallback": "", "max_retries": 1,
+                       "llm_min_interval_s": 0, **overrides}.items():
+        monkeypatch.setattr(settings, key, value)
+    rag = RAGEngine.__new__(RAGEngine)
+    rag.llm = build_llm_gateway()
+    for provider in rag.llm.providers:
+        provider._client = httpx.Client(transport=httpx.MockTransport(handler))
+    return rag
 
 
 def test_groq_call_records_tokens_and_cost(monkeypatch):
-    monkeypatch.setattr("app.rag.RateLimiter.wait", lambda self: None)
-    rag = RAGEngine.__new__(RAGEngine)
-    rag.rate_limiter = SimpleNamespace(wait=lambda: None)
-    rag.client = _fake_groq(
-        SimpleNamespace(
-            usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=200),
-            choices=[SimpleNamespace(message=SimpleNamespace(content="hi"))],
-        )
-    )
+    def handler(request):
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "hi"}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200},
+        })
+
+    rag = _engine_with_groq(monkeypatch, handler)
     labels = {"provider": "groq", "model": "llama-3.3-70b-versatile"}
     before = _sample("llm_tokens_total", kind="input", **labels)
     cost_before = _sample("llm_cost_usd_total", **labels)
-    assert RAGEngine._call_llm.__wrapped__(rag, [{"role": "user", "content": "q"}]) == "hi"
+    assert rag._call_llm([{"role": "user", "content": "q"}]) == "hi"
     assert _sample("llm_tokens_total", kind="input", **labels) == before + 1000
     assert _sample("llm_cost_usd_total", **labels) > cost_before
 
 
 def test_groq_failure_is_counted(monkeypatch):
-    rag = RAGEngine.__new__(RAGEngine)
-    rag.rate_limiter = SimpleNamespace(wait=lambda: None)
-    rag.client = _fake_groq(error=RuntimeError("429"))
+    rag = _engine_with_groq(monkeypatch, lambda r: httpx.Response(429, text="slow down"))
     labels = {"provider": "groq", "model": "llama-3.3-70b-versatile", "outcome": "error"}
     before = _sample("llm_requests_total", **labels)
-    try:
-        RAGEngine._call_llm.__wrapped__(rag, [])
-    except RuntimeError:
-        pass
+    with pytest.raises(LLMUnavailable):
+        rag._call_llm([{"role": "user", "content": "q"}])
     assert _sample("llm_requests_total", **labels) == before + 1
+
+
+def test_groq_outage_falls_back_to_ollama(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.host)
+        if request.url.host == "api.groq.com":
+            return httpx.Response(503, text="down")
+        return httpx.Response(200, json={"message": {"content": "local"}})
+
+    rag = _engine_with_groq(monkeypatch, handler, llm_fallback="ollama",
+                            ollama_base_url="http://ollama:11434", llm_breaker_threshold=1)
+    fallbacks = _sample("llm_fallbacks_total")
+    assert rag._call_llm([{"role": "user", "content": "q"}]) == "local"
+    assert _sample("llm_fallbacks_total") == fallbacks + 1
+    # Groq's breaker is now open: the next call goes straight to Ollama.
+    seen.clear()
+    assert rag._call_llm([{"role": "user", "content": "q"}]) == "local"
+    assert seen == ["ollama"]
+
+
+def test_ollama_only_needs_no_key(monkeypatch):
+    rag = _engine_with_groq(
+        monkeypatch,
+        lambda r: httpx.Response(200, json={"message": {"content": "ok"}}),
+        llm_provider="ollama",
+        groq_api_key="",
+    )
+    assert [p.name for p in rag.llm.providers] == ["ollama"]
+    assert rag._call_llm([{"role": "user", "content": "q"}]) == "ok"
 
 
 def test_json_formatter_includes_request_id_and_extras():

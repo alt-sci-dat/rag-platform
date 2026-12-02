@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     # Wall-clock budgets: one /chat (retrieval + LLM), and one /upload (parse + embed).
     request_timeout_s: float = Field(60.0, gt=0)
     upload_timeout_s: float = Field(300.0, gt=0)
-    # Network timeout for a single Groq call (retries are handled by MAX_RETRIES).
+    # Network timeout for a single LLM call (MAX_RETRIES attempts per provider).
     llm_timeout_s: float = Field(30.0, gt=0)
 
     # --- Production deployment (see docs/DEPLOYMENT.md) ---
@@ -64,11 +64,20 @@ class Settings(BaseSettings):
     redis_url: str = ""
     # How long an idle session's history and cached answers are kept in Redis.
     session_ttl_s: int = Field(86_400, gt=0)
-    # Minimum gap between LLM calls per process (Groq free-tier pacing). 0 disables.
+    # Minimum gap between Groq calls per process (free-tier pacing). 0 disables.
     llm_min_interval_s: float = Field(2.0, ge=0)
-    # "groq" for real traffic. "fake" returns a canned answer after FAKE_LLM_LATENCY_S;
-    # it exists only for load tests.
-    llm_provider: Literal["groq", "fake"] = "groq"
+    # LLM gateway (ragplatform.llm). LLM_PROVIDER answers; LLM_FALLBACK takes over
+    # when it fails or its circuit breaker is open. "ollama" is a self-hosted open
+    # model (no key, no quota). "fake" returns a canned answer after
+    # FAKE_LLM_LATENCY_S and exists only for load tests.
+    llm_provider: Literal["groq", "ollama", "fake"] = "groq"
+    llm_fallback: Literal["", "groq", "ollama"] = ""
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2:3b"
+    # Skip a provider for LLM_BREAKER_RESET_S after this many consecutive failed
+    # requests. 0 disables the breaker.
+    llm_breaker_threshold: int = Field(5, ge=0)
+    llm_breaker_reset_s: float = Field(30.0, gt=0)
     fake_llm_latency_s: float = Field(0.0, ge=0)
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}

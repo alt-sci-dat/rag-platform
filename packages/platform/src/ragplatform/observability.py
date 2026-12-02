@@ -39,6 +39,7 @@ from prometheus_client import (
     REGISTRY,
     CollectorRegistry,
     Counter,
+    Gauge,
     Histogram,
     generate_latest,
 )
@@ -206,6 +207,12 @@ class Metrics:
         )
         self.llm_fallbacks = Counter(
             "llm_fallbacks_total", "Primary LLM failures that fell back to the secondary",
+            registry=registry,
+        )
+        self.llm_circuit_open = Gauge(
+            "llm_circuit_open",
+            "1 while the gateway's circuit breaker skips this provider, else 0",
+            ["provider", "model"],
             registry=registry,
         )
         # --- answer pipeline (Eval RAG today; both products from Phase 6) ---
