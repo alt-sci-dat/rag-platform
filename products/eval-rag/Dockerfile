@@ -14,12 +14,12 @@ COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0 \
-    HF_HOME=/app/.cache/huggingface \
+    HF_HOME=/srv/app/.cache/huggingface \
     ANONYMIZED_TELEMETRY=False
-WORKDIR /app
+WORKDIR /srv/app
 
-# 1) Shared platform package (installed editable from /packages/platform, the
-#    path uv.lock records relative to /app) and third-party dependencies.
+# 1) Shared platform package and third-party dependencies. uv.lock records the
+#    platform as ../../packages/platform, which resolves to /packages/platform.
 COPY packages/platform /packages/platform
 COPY products/eval-rag/pyproject.toml products/eval-rag/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -33,31 +33,31 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # 3) Download the embedding model and build the index into the image.
 COPY products/eval-rag/scripts ./scripts
 COPY products/eval-rag/docs/corpus ./docs/corpus
-RUN CHROMA_DIR=/app/chroma_db .venv/bin/python scripts/build_index.py
+RUN CHROMA_DIR=/srv/app/chroma_db .venv/bin/python scripts/build_index.py
 
 
 FROM ${PYTHON_IMAGE} AS runtime
 RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
-WORKDIR /app
-COPY --from=builder --chown=app:app /app/.venv /app/.venv
+    && useradd --system --uid 10001 --gid app --home-dir /srv/app --no-create-home app
+WORKDIR /srv/app
+COPY --from=builder --chown=app:app /srv/app/.venv /srv/app/.venv
 COPY --from=builder --chown=app:app /packages/platform /packages/platform
-COPY --from=builder --chown=app:app /app/src /app/src
-COPY --from=builder --chown=app:app /app/.cache /app/.cache
-COPY --from=builder --chown=app:app /app/chroma_db /app/chroma_db
+COPY --from=builder --chown=app:app /srv/app/src /srv/app/src
+COPY --from=builder --chown=app:app /srv/app/.cache /srv/app/.cache
+COPY --from=builder --chown=app:app /srv/app/chroma_db /srv/app/chroma_db
 # Index seeding (build_index.py, run against a shared Chroma server) and backups
 # (chroma_backup.py) run from this same image as one-shot jobs.
-COPY --from=builder --chown=app:app /app/scripts /app/scripts
-COPY --from=builder --chown=app:app /app/docs/corpus /app/docs/corpus
+COPY --from=builder --chown=app:app /srv/app/scripts /srv/app/scripts
+COPY --from=builder --chown=app:app /srv/app/docs/corpus /srv/app/docs/corpus
 
-ENV PATH=/app/.venv/bin:$PATH \
+ENV PATH=/srv/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HF_HOME=/app/.cache/huggingface \
+    HF_HOME=/srv/app/.cache/huggingface \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \
     ANONYMIZED_TELEMETRY=False \
-    CHROMA_DIR=/app/chroma_db \
+    CHROMA_DIR=/srv/app/chroma_db \
     PORT=8000
 
 USER app
