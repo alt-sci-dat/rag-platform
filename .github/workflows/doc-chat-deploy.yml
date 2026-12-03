@@ -63,7 +63,7 @@ jobs:
     name: Kubernetes manifests validate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: kustomize build | kubeconform
         run: |
           cp deploy/k8s/base/secrets.env.example deploy/k8s/base/secrets.env
@@ -77,10 +77,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: products/doc-chat/Dockerfile
@@ -225,7 +225,7 @@ jobs:
           PY
           echo '```' >> "$GITHUB_STEP_SUMMARY"; uname -a >> "$GITHUB_STEP_SUMMARY"; nproc >> "$GITHUB_STEP_SUMMARY"
           free -h >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: load-test-results
@@ -239,10 +239,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: products/doc-chat/Dockerfile
