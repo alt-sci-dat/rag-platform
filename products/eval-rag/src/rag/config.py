@@ -154,7 +154,7 @@ def get_settings() -> Settings:
         ollama_model=os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         embedding_model=os.getenv(
             "EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
         ),
@@ -168,7 +168,7 @@ def get_settings() -> Settings:
         # under test: a model grading its own answers inflates scores. The eval
         # disables the Groq fallback, so the Llama judge never grades its own output.
         judge_provider=os.getenv("JUDGE_PROVIDER", "groq").strip().lower(),
-        judge_model=os.getenv("JUDGE_MODEL", "llama-3.3-70b-versatile"),
+        judge_model=os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b"),
         # Local embeddings used only by RAGAS answer_relevancy; a different model
         # from the retriever's so the judge doesn't share its blind spots.
         judge_embedding_model=os.getenv("JUDGE_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),

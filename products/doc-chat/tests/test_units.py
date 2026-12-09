@@ -47,6 +47,17 @@ def test_parse_citations_ignores_out_of_range_refs():
     assert "[1] (a.pdf, page 2)" in build_context(chunks)
 
 
+def test_parse_citations_accepts_lenticular_markers():
+    """gpt-oss cites as 【1】 or 【2†source】; those must count and read as [n]."""
+    chunks = [
+        {"metadata": {"chunk_id": f"c{i}", "filename": "a.pdf", "page_number": i}, "document": "text"}
+        for i in (1, 2)
+    ]
+    answer, cites = parse_citations("Refunds within 30 days【1】. Monthly is not【2†source】.", chunks)
+    assert answer == "Refunds within 30 days [1]. Monthly is not [2]."
+    assert sorted(c.chunk_id for c in cites) == ["c1", "c2"]
+
+
 def test_lru_cache_eviction_and_invalidation():
     c = LRUCache(capacity=2)
     c.put(("a", "q1"), 1)

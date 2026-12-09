@@ -5,7 +5,7 @@ def test_defaults_present(monkeypatch):
     monkeypatch.delenv("GROUNDEDNESS_THRESHOLD", raising=False)
     s = get_settings()
     assert s.gemini_model == "gemini-2.5-flash"
-    assert s.groq_model == "llama-3.3-70b-versatile"
+    assert s.groq_model == "openai/gpt-oss-120b"
     assert s.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
     assert s.groundedness_threshold == 0.7
     assert s.top_k == 4

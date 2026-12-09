@@ -130,7 +130,18 @@ def _format_history(history: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# Some models (gpt-oss) cite with full-width lenticular brackets, sometimes with a
+# suffix: 【1】, 【2†source】, 【3:L4-L9】. Rewrite them to the [n] form the
+# prompt asks for, so the answer reads cleanly and the citations are not lost.
+_ALT_CITATION_RE = re.compile(r"\s*【\s*(\d+)[^】]*】")
+
+
+def normalize_citation_markers(answer: str) -> str:
+    return _ALT_CITATION_RE.sub(lambda m: f" [{m.group(1)}]", answer)
+
+
 def parse_citations(answer: str, chunks: list[dict]) -> tuple[str, list[Citation]]:
+    answer = normalize_citation_markers(answer)
     citations = []
     refs = set(int(m) for m in re.findall(r"\[(\d+)\]", answer))
 

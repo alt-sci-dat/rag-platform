@@ -50,7 +50,7 @@ jobs:
       LLM_RPM: ${{ vars.GEMINI_RPM || '4' }}
       # The judge must be a different model family from Gemini.
       JUDGE_PROVIDER: ${{ secrets.GROQ_API_KEY != '' && 'groq' || 'ollama' }}
-      JUDGE_MODEL: ${{ secrets.GROQ_API_KEY != '' && 'llama-3.3-70b-versatile' || 'qwen2.5:3b' }}
+      JUDGE_MODEL: ${{ secrets.GROQ_API_KEY != '' && 'openai/gpt-oss-120b' || 'qwen2.5:3b' }}
       EVAL_HISTORY: eval/history/production.json
       EVAL_HISTORY_DAYS: "14"
       EVAL_MIN_COVERAGE: "0.9"

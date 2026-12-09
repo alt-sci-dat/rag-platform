@@ -145,7 +145,8 @@ DEFAULT_PRICES: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-pro": (1.25, 10.00),
-    "llama-3.3-70b-versatile": (0.59, 0.79),
+    "openai/gpt-oss-120b": (0.33, 0.71),
+    "llama-3.3-70b-versatile": (0.59, 0.79),  # retired by Groq on 2026-08-16
     "llama-3.1-8b-instant": (0.05, 0.08),
 }
 

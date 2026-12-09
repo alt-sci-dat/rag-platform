@@ -103,7 +103,7 @@ def test_groq_call_records_tokens_and_cost(monkeypatch):
         })
 
     rag = _engine_with_groq(monkeypatch, handler)
-    labels = {"provider": "groq", "model": "llama-3.3-70b-versatile"}
+    labels = {"provider": "groq", "model": "openai/gpt-oss-120b"}
     before = _sample("llm_tokens_total", kind="input", **labels)
     cost_before = _sample("llm_cost_usd_total", **labels)
     assert rag._call_llm([{"role": "user", "content": "q"}]) == "hi"
@@ -113,7 +113,7 @@ def test_groq_call_records_tokens_and_cost(monkeypatch):
 
 def test_groq_failure_is_counted(monkeypatch):
     rag = _engine_with_groq(monkeypatch, lambda r: httpx.Response(429, text="slow down"))
-    labels = {"provider": "groq", "model": "llama-3.3-70b-versatile", "outcome": "error"}
+    labels = {"provider": "groq", "model": "openai/gpt-oss-120b", "outcome": "error"}
     before = _sample("llm_requests_total", **labels)
     with pytest.raises(LLMUnavailable):
         rag._call_llm([{"role": "user", "content": "q"}])

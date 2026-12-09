@@ -61,7 +61,7 @@ def test_judge_requires_key_and_known_provider():
     with pytest.raises(ValueError, match="Unknown JUDGE_PROVIDER"):
         get_judge_llm(_settings(judge_provider="openai"))
     judge = get_judge_llm(_settings(judge_provider="groq", groq_api_key="k"))
-    assert judge.model_name == "llama-3.3-70b-versatile"
+    assert judge.model_name == "openai/gpt-oss-120b"
 
 
 def test_ollama_generator_and_judge_need_no_keys():

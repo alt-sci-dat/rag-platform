@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     chunk_overlap: int = 50
     top_k: int = 5
     max_retries: int = 3
-    llm_model: str = "llama-3.3-70b-versatile"
+    llm_model: str = "openai/gpt-oss-120b"
     # Any sentence-transformers model name or local path. "hash" selects the
     # offline hashing embedder, which is only meant for tests and air-gapped dev.
     embed_model: str = "all-MiniLM-L6-v2"

@@ -24,7 +24,7 @@ graph LR
     A[Streamlit UI :8501] -- HTTP --> B[FastAPI Backend :8000]
     B --> C[ChromaDB<br/>Vector Store]
     B --> D[sentence-transformers<br/>all-MiniLM-L6-v2]
-    B -- Groq API --> E[llama-3.3-70b-versatile]
+    B -- Groq API --> E[gpt-oss-120b]
 ```
 
 | Component | Technology | Why |
@@ -33,7 +33,7 @@ graph LR
 | Backend | FastAPI | Async, Pydantic validation, auto-docs |
 | Vector DB | ChromaDB | Persistent, local, free, cosine similarity |
 | Embeddings | all-MiniLM-L6-v2 | Local (no API costs), 384-dim, fast |
-| LLM | Groq (llama-3.3-70b) | Free tier, 3s inference, 70B quality |
+| LLM | Groq (gpt-oss-120b) | Free tier, fast inference, 120B open-weight model |
 | PDF parsing | PyMuPDF (fitz) | Fastest pure-Python PDF reader |
 
 ## Quickstart
