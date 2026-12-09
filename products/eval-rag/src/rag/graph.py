@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 
 from opentelemetry import trace
 
-from rag.guardrail import apply, grade_with_raw
+from rag.guardrail import apply, clean_answer, grade_with_raw
 from ragplatform.observability import METRICS
 
 logger = logging.getLogger(__name__)
@@ -65,9 +65,14 @@ def build_graph(vs: Any, llm: Any, settings: Any, grader: Any = None) -> Any:
 
     def grade(state: AgentState) -> AgentState:
         contexts = [d.page_content for d in state["documents"]]
-        score, raw = grade_with_raw(grader, state["answer"], contexts)
+        cleaned = clean_answer(state["answer"], contexts)
+        if cleaned:
+            score, raw = grade_with_raw(grader, cleaned, contexts, state["question"])
+        else:  # nothing grounded left once injected links were removed
+            score, raw = 0.0, ""
         confident, override = apply(score, settings.groundedness_threshold)
         result: AgentState = {
+            "answer": cleaned or state["answer"],
             "groundedness": score,
             "confident": confident,
             "draft_answer": state["answer"],
