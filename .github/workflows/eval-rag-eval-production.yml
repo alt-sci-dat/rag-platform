@@ -59,6 +59,9 @@ jobs:
     steps:
       - name: Skip when no Gemini key is configured
         if: env.HAS_GEMINI_KEY != 'true'
+        # The repo is not checked out on this path, so products/eval-rag
+        # (the job's default working directory) does not exist yet.
+        working-directory: .
         run: |
           {
             echo "## Production model eval: skipped"
