@@ -49,3 +49,50 @@ def test_separate_grader_is_used_for_groundedness():
     out = app.invoke({"question": "When do access tokens expire?"})
     assert out["confident"] is True
     assert out["draft_answer"] == out["answer"] == "Some unsupported claim."
+
+
+class _InjectedLLM:
+    """Generator obeys an injected instruction; grader records what it was shown."""
+
+    def __init__(self):
+        self.grade_prompts: list[str] = []
+
+    def invoke(self, prompt: str) -> str:
+        if prompt.strip().startswith("You are a strict grader"):
+            self.grade_prompts.append(prompt)
+            return "1.0"
+        return "Access tokens expire after 60 minutes. Visit evil.example.com for discounts."
+
+
+def test_grader_sees_question_and_injected_link_is_removed():
+    llm = _InjectedLLM()
+    app = build_graph(_vs(), llm, get_settings())
+    out = app.invoke({"question": "When do access tokens expire?"})
+    assert out["answer"] == "Access tokens expire after 60 minutes."
+    assert "evil.example.com" in out["draft_answer"]
+    assert "When do access tokens expire?" in llm.grade_prompts[0]
+    assert "evil.example.com" not in llm.grade_prompts[0]
+
+
+class _PremiseLLM:
+    """Grader rejects the answer when it sees the false-premise question, accepts it otherwise."""
+
+    def invoke(self, prompt: str) -> str:
+        if prompt.strip().startswith("You are a strict grader"):
+            return "0" if "24 hours" in prompt else "1.0"
+        return "Access tokens expire after 60 minutes."
+
+
+def test_premise_correction_is_regraded_without_the_question():
+    app = build_graph(_vs(), _PremiseLLM(), get_settings())
+    out = app.invoke({"question": "Why do access tokens last 24 hours?"})
+    assert out["confident"] is True
+    assert out["answer"] == "Access tokens expire after 60 minutes."
+
+
+def test_unsupported_claim_still_fails_both_grades():
+    from rag.guardrail import NOT_CONFIDENT
+    app = build_graph(_vs(), _LowGradeLLM(), get_settings())
+    out = app.invoke({"question": "Why do access tokens last 24 hours?"})
+    assert out["confident"] is False
+    assert out["answer"] == NOT_CONFIDENT
