@@ -68,6 +68,14 @@ def build_graph(vs: Any, llm: Any, settings: Any, grader: Any = None) -> Any:
         cleaned = clean_answer(state["answer"], contexts)
         if cleaned:
             score, raw = grade_with_raw(grader, cleaned, contexts, state["question"])
+            if score < settings.groundedness_threshold:
+                # A question with a false premise ("why do tokens last 24 hours?") can
+                # make the grader reject an answer that corrects it from the context.
+                # Ask again on the answer and context alone; a claim that is not in
+                # the context still fails this check.
+                plain_score, plain_raw = grade_with_raw(grader, cleaned, contexts)
+                if plain_score > score:
+                    score, raw = plain_score, f"{raw} | without question: {plain_raw}"
         else:  # nothing grounded left once injected links were removed
             score, raw = 0.0, ""
         confident, override = apply(score, settings.groundedness_threshold)
