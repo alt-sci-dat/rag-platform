@@ -20,3 +20,18 @@ PYSEC-2026-311  # chromadb 1.5.9 -> none
 PYSEC-2026-3813  # chromadb 1.5.9 -> none
 PYSEC-2026-3814  # chromadb 1.5.9 -> none
 PYSEC-2026-3815  # chromadb 1.5.9 -> none
+# orjson: no fixed release exists for these (3.13.0 is the latest and is affected).
+# Pulled in by chromadb (hard dependency). Pinned to 3.11.9, which avoids PYSEC-2026-4404
+# (dumps heap overflow, introduced in 3.12). The rest are accepted because:
+#   - PYSEC-2026-4403 (loads hash-collision key confusion): the app never calls
+#     orjson itself; chromadb only decodes responses from our own Chroma server, and
+#     FastAPI/Streamlit use stdlib json (Streamlit's orjson extras are not installed).
+#     Untrusted request bodies never reach orjson.loads.
+#   - PYSEC-2026-4405 (loads on a released memoryview): nothing passes memoryviews.
+#   - PYSEC-2026-4406 (dumps nested-array overflow): chromadb serializes embedding
+#     vectors that our own model produces at a fixed dimension; users control document
+#     text, not array nesting or length.
+# Re-check when orjson ships a fix, then drop the pin and these lines.
+PYSEC-2026-4403  # orjson 3.11.9 -> none
+PYSEC-2026-4405  # orjson 3.11.9 -> none
+PYSEC-2026-4406  # orjson 3.11.9 -> none
