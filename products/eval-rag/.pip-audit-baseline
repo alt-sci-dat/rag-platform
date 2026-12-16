@@ -22,3 +22,20 @@ PYSEC-2026-3815  # chromadb 1.5.9 -> none
 # diskcache: no fixed release exists. Unsafe pickle loading from a cache directory an
 # attacker can write to; pulled in only by ragas in the offline `eval` extra, not the API.
 PYSEC-2026-2447  # diskcache 5.6.3 -> none
+# orjson: no fixed release exists for these (3.13.0 is the latest and is affected).
+# Locked at 3.11.9, which avoids PYSEC-2026-4404 (dumps heap overflow, added in 3.12);
+# Dependabot is told not to bump it to 3.12+. Pulled in by chromadb, langsmith,
+# langgraph-sdk and gradio (the `ui` extra only). Accepted because:
+#   - The API (rag.api, FastAPI) uses stdlib json; our code never calls orjson.
+#   - PYSEC-2026-4403 (loads hash-collision key confusion): orjson.loads only decodes
+#     responses from our own Chroma server and from LangSmith/LangGraph if tracing is
+#     turned on. Untrusted request bodies never reach it.
+#   - PYSEC-2026-4405 (loads on a released memoryview): nothing passes memoryviews.
+#   - PYSEC-2026-4406 (dumps nested-array overflow): what gets serialized is fixed-size
+#     embeddings from our own model and trace payloads; users send a question string and
+#     never control array nesting. The Gradio demo (app.py) is local only, text in/out,
+#     and is not part of the deployed image.
+# Re-check when orjson ships a fix, then drop these lines and the Dependabot ignore.
+PYSEC-2026-4403  # orjson 3.11.9 -> none
+PYSEC-2026-4405  # orjson 3.11.9 -> none
+PYSEC-2026-4406  # orjson 3.11.9 -> none
