@@ -24,7 +24,7 @@ alembic==1.20.1
 psycopg[binary]==3.3.9
 # Security floors for transitive dependencies (see .pip-audit-baseline).
 pillow==13.0.0
-transformers==5.24.1
+transformers==5.25.1
 # orjson (via chromadb): 3.12+ rewrote the serializer and added PYSEC-2026-4404; no
 # release fixes the rest yet. Hold at 3.11.9 until a fixed release ships.
 orjson==3.11.9
