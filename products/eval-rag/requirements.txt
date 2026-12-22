@@ -121,7 +121,7 @@ greenlet==3.5.1 ; platform_machine == 'AMD64' or platform_machine == 'WIN32' or 
     # via sqlalchemy
 groovy==0.1.2
     # via gradio
-groq==0.37.1
+groq==1.7.0
     # via langchain-groq
 grpcio==1.81.1
     # via
