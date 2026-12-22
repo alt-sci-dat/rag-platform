@@ -44,8 +44,8 @@ jobs:
       PLATFORM_TEST_DATABASE_URL: postgresql+psycopg://postgres:platform@localhost:5432/postgres
       PLATFORM_TEST_PGVECTOR_URL: postgresql+psycopg://postgres:platform@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: pip install -e ".[dev,redis,otlp,postgres,chroma]"
@@ -61,8 +61,8 @@ jobs:
       PLATFORM_TEST_OLLAMA_URL: http://localhost:11434
       PLATFORM_TEST_OLLAMA_MODEL: qwen2.5:0.5b
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: pip install -e ".[dev]"
