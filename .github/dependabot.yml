@@ -20,6 +20,10 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "ragas"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # orjson 3.12+ adds PYSEC-2026-4404; held at 3.11.9 until a fixed release
+      # (see products/eval-rag/.pip-audit-baseline). Lift this when orjson ships the fix.
+      - dependency-name: "orjson"
+        versions: [">=3.12"]
 
   # --- Doc-Chat product (requirements.txt) ---
   - package-ecosystem: "pip"
@@ -29,6 +33,11 @@ updates:
       day: "monday"
     open-pull-requests-limit: 10
     labels: ["dependencies", "doc-chat"]
+    ignore:
+      # orjson 3.12+ adds PYSEC-2026-4404; held at 3.11.9 until a fixed release
+      # (see products/doc-chat/.pip-audit-baseline). Lift this when orjson ships the fix.
+      - dependency-name: "orjson"
+        versions: [">=3.12"]
     groups:
       doc-chat-python-minor-and-patch:
         update-types: ["minor", "patch"]
